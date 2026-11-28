@@ -26,6 +26,7 @@ declare
   estado_destino_id smallint;
   vendedor_asignado uuid;
   siguiente text;
+  linea record;
 begin
   if not public.tiene_rol(array['vendedor']) then
     raise exception 'Solo una cuenta vendedora activa puede actualizar pedidos';
@@ -41,11 +42,29 @@ begin
   if vendedor_asignado is distinct from auth.uid() then
     raise exception 'Este pedido no está asignado a tu cuenta';
   end if;
+  -- Reintentos de sincronización y operaciones ya completadas no duplican
+  -- cambios ni movimientos de existencia.
+  if estado_actual = p_nuevo_estado then return; end if;
+  if p_nuevo_estado = 'cancelado' then
+    if estado_actual in ('entregado','cancelado') then raise exception 'El pedido ya está en un estado final'; end if;
+    if exists(select 1 from public.pagos where pedido_id=p_pedido_id and estado='registrado') then
+      raise exception 'No se puede cancelar un pedido con un pago registrado';
+    end if;
+    select id into estado_destino_id from public.estados_pedido where nombre='cancelado';
+    if estado_destino_id is null then raise exception 'Estado de pedido desconocido'; end if;
+    for linea in
+      select producto_publicado_id,cantidad from public.detalles_pedido
+      where pedido_id=p_pedido_id order by producto_publicado_id
+    loop
+      update public.productos_publicados
+      set stock_disponible=least(stock_inicial,stock_disponible+linea.cantidad)
+      where id=linea.producto_publicado_id;
+    end loop;
+  else
   siguiente := case estado_actual
     when 'pendiente' then 'confirmado'
     when 'confirmado' then 'en_preparacion'
     when 'en_preparacion' then 'listo_para_retirar'
-    when 'listo_para_retirar' then 'entregado'
     else null
   end;
   if siguiente is null or p_nuevo_estado is distinct from siguiente then
@@ -54,13 +73,14 @@ begin
 
   select id into estado_destino_id from public.estados_pedido where nombre = p_nuevo_estado;
   if estado_destino_id is null then raise exception 'Estado de pedido desconocido'; end if;
+  end if;
 
   update public.pedidos set estado_id = estado_destino_id, actualizado_en = now()
   where id = p_pedido_id;
 
   insert into public.historial_pedido(pedido_id, estado_anterior_id, estado_nuevo_id, cambiado_por, comentario)
   select p_pedido_id, anterior.id, estado_destino_id, auth.uid(),
-         'Estado actualizado por el vendedor asignado'
+         case when p_nuevo_estado='cancelado' then 'Pedido cancelado por el vendedor asignado' else 'Estado actualizado por el vendedor asignado' end
   from public.estados_pedido anterior where anterior.nombre = estado_actual;
 
   insert into public.registros_auditoria(usuario_id, accion, tabla, registro_id, detalles)
@@ -111,17 +131,29 @@ end; $$;
 revoke all on function public.vendedor_registrar_pago(uuid,smallint,text) from public;
 grant execute on function public.vendedor_registrar_pago(uuid,smallint,text) to authenticated;
 
+-- Un solo corte por vendedor y día local evita contar los mismos pagos varias veces.
+alter table public.cortes_caja add column if not exists fecha_corte date;
+update public.cortes_caja
+set fecha_corte=(abierto_en at time zone 'America/Mazatlan')::date
+where fecha_corte is null;
+alter table public.cortes_caja alter column fecha_corte set not null;
+create unique index if not exists cortes_caja_vendedor_fecha_uq
+  on public.cortes_caja(abierto_por,fecha_corte);
+
 create or replace function public.vendedor_abrir_corte_caja()
 returns uuid language plpgsql security definer set search_path = '' as $$
-declare nuevo uuid; teorico numeric(12,2);
+declare nuevo uuid; teorico numeric(12,2); fecha_operacion date;
 begin
   if not public.tiene_rol(array['vendedor']) then raise exception 'Solo un vendedor activo puede abrir caja'; end if;
+  fecha_operacion := (now() at time zone 'America/Mazatlan')::date;
   perform 1 from public.perfiles where id=auth.uid() for update;
-  if exists(select 1 from public.cortes_caja where abierto_por=auth.uid() and estado='abierto') then raise exception 'Ya tienes un corte de caja abierto'; end if;
+  if exists(select 1 from public.cortes_caja where abierto_por=auth.uid() and fecha_corte=fecha_operacion) then raise exception 'Ya existe un corte de caja para hoy'; end if;
   select coalesce(sum(pg.monto),0)::numeric(12,2) into teorico
     from public.pagos pg join public.tipos_pago tp on tp.id=pg.tipo_pago_id
-    where pg.registrado_por=auth.uid() and pg.estado='registrado' and tp.nombre='efectivo' and pg.creado_en::date=current_date;
-  insert into public.cortes_caja(abierto_por,monto_teorico) values(auth.uid(),teorico) returning id into nuevo;
+    where pg.registrado_por=auth.uid() and pg.estado='registrado' and tp.nombre='efectivo'
+      and pg.creado_en >= (fecha_operacion::timestamp at time zone 'America/Mazatlan')
+      and pg.creado_en < ((fecha_operacion+1)::timestamp at time zone 'America/Mazatlan');
+  insert into public.cortes_caja(abierto_por,monto_teorico,fecha_corte) values(auth.uid(),teorico,fecha_operacion) returning id into nuevo;
   insert into public.registros_auditoria(usuario_id,accion,tabla,registro_id,detalles)
     values(auth.uid(),'vendedor_abrir_corte','cortes_caja',nuevo,jsonb_build_object('monto_teorico',teorico));
   return nuevo;
@@ -213,6 +245,27 @@ exception when unique_violation then raise exception 'Ese agricultor ya tiene un
 end; $$;
 revoke all on function public.vendedor_agendar_recoleccion(uuid,date,time,time,text) from public;
 grant execute on function public.vendedor_agendar_recoleccion(uuid,date,time,time,text) to authenticated;
+
+create or replace function public.vendedor_editar_recoleccion(
+  p_id uuid,p_agricultor_id uuid,p_fecha date,p_hora_inicio time,p_hora_fin time,p_comentarios text default null
+)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.tiene_rol(array['vendedor']) then raise exception 'Solo un vendedor activo puede editar recolecciones'; end if;
+  perform 1 from public.recolecciones where id=p_id and agendado_por=auth.uid() and estado='pendiente' for update;
+  if not found then raise exception 'La recolección no existe, no está asignada a tu cuenta o ya inició'; end if;
+  if p_fecha is null or p_fecha<(now() at time zone 'America/Mazatlan')::date then raise exception 'La fecha debe ser hoy o posterior'; end if;
+  if (p_hora_inicio is null)<>(p_hora_fin is null) or (p_hora_inicio is not null and p_hora_fin<=p_hora_inicio) then raise exception 'Indica un rango horario válido'; end if;
+  if length(trim(coalesce(p_comentarios,'')))>1000 then raise exception 'Los comentarios no pueden superar 1000 caracteres'; end if;
+  if not exists(select 1 from public.perfiles p join public.roles r on r.id=p.rol_id where p.id=p_agricultor_id and p.activo and r.nombre='agricultor') then raise exception 'El agricultor no existe o está inactivo'; end if;
+  update public.recolecciones set agricultor_id=p_agricultor_id,fecha=p_fecha,hora_inicio=p_hora_inicio,hora_fin=p_hora_fin,
+    comentarios=nullif(trim(p_comentarios),'') where id=p_id;
+  insert into public.registros_auditoria(usuario_id,accion,tabla,registro_id,detalles)
+    values(auth.uid(),'vendedor_editar_recoleccion','recolecciones',p_id,jsonb_build_object('agricultor_id',p_agricultor_id,'fecha',p_fecha));
+exception when unique_violation then raise exception 'Ese agricultor ya tiene una recolección activa para esa fecha';
+end; $$;
+revoke all on function public.vendedor_editar_recoleccion(uuid,uuid,date,time,time,text) from public;
+grant execute on function public.vendedor_editar_recoleccion(uuid,uuid,date,time,time,text) to authenticated;
 
 create or replace function public.vendedor_cambiar_estado_recoleccion(p_id uuid,p_estado text)
 returns void language plpgsql security definer set search_path = '' as $$

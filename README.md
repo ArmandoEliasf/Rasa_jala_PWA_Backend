@@ -94,7 +94,7 @@ npm run dev
 - Tema claro y oscuro, recordado en el dispositivo.
 - Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas para volver a abrir la app sin conexión.
 - El catálogo administrativo (productos, categorías, unidades, municipios y localidades) guarda datos localmente y encola altas, ediciones y cambios de estado sin conexión. Los UUID locales permiten referenciar categorías y municipios creados en el mismo dispositivo antes de sincronizar.
-- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances de estado para validarlos en Supabase al recuperar la conexión.
+- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances y cancelaciones para validarlos en Supabase al recuperar la conexión.
 - El chat administrativo conserva conversaciones y mensajes consultados previamente. Permite redactar mensajes e imágenes de hasta 10 MiB sin conexión; el envío se completa al reconectar.
 - El perfil se guarda localmente para abrir una sesión ya autenticada cuando la red falla. El primer inicio de sesión requiere conexión.
 
@@ -102,16 +102,16 @@ Las operaciones de pagos, caja, recolecciones y mermas requieren conexión para 
 
 ### Módulo vendedor
 
-Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. La migración añade las operaciones de vendedor y endurece políticas de acceso; no se han aplicado cambios al proyecto Supabase remoto desde este entorno.
+Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. Si la base ya tenía una versión anterior de los flujos del vendedor, aplica también [`sql/seller_cancel_order_supabase.sql`](sql/seller_cancel_order_supabase.sql), [`sql/seller_cash_cut_daily_supabase.sql`](sql/seller_cash_cut_daily_supabase.sql) y [`sql/seller_pickup_edit_supabase.sql`](sql/seller_pickup_edit_supabase.sql). Estos scripts actualizan cancelación de pedidos, cortes diarios y edición segura de recolecciones pendientes.
 
-- **Pedidos:** consulta los pedidos asignados, productos, totales sin IVA e historial. El vendedor puede confirmar y preparar el pedido; el paso final a entregado ocurre al registrar su pago.
-- **Pagos y caja:** al marcarse listo para retirar, se registra el total exacto con método y referencia opcional, se genera un recibo y el pedido pasa a entregado en la misma transacción. También puede abrir y cerrar su corte; el teórico suma sus pagos en efectivo del día y se registra cualquier diferencia.
+- **Pedidos:** consulta los pedidos asignados, productos, totales sin IVA e historial. Puede confirmar, preparar o cancelar pedidos no entregados. El paso a entregado requiere registrar el pago; la RPC también impide saltarse ese control.
+- **Pagos y caja:** al marcarse listo para retirar, se registra el total exacto con método y referencia opcional, se genera un recibo y el pedido pasa a entregado en la misma transacción. También puede abrir y cerrar un corte diario; el teórico suma sus pagos en efectivo del día y se muestra la diferencia.
 - **Mermas:** el vendedor elige uno de sus pedidos activos y producto, especifica decisión/cantidad/motivo. La función vuelve a validar asignación y stock, descuenta existencia y deja auditoría.
-- **Recolecciones:** agenda a agricultores activos, evita duplicar agricultor/fecha y gestiona las transiciones pendiente → en ruta → recolectada, con cancelación antes de recolectar.
+- **Recolecciones:** agenda y edita recolecciones pendientes de agricultores activos, evita duplicar agricultor/fecha y gestiona las transiciones pendiente → en ruta → recolectada, con cancelación antes de recolectar.
 - **Chat:** puede abrir conversaciones donde ya figura como integrante, enviar mensajes e imágenes y conservar envíos pendientes sin conexión. Un administrador debe agregar al vendedor a la conversación; el vendedor no puede crear chats ni unirse a conversaciones por su cuenta.
-- **Sin conexión:** conserva pedidos y datos consultados y permite encolar avances de pedido. Cobros, cortes, mermas y cambios de recolección requieren conexión para no fingir operaciones financieras o de inventario que el servidor aún no ha validado. Mensajes e imágenes sí se encolan.
+- **Sin conexión:** conserva pedidos y datos consultados y permite encolar avances y cancelaciones. Cobros, cortes, mermas y cambios de recolección requieren conexión para no fingir operaciones financieras o de inventario que el servidor aún no ha validado. Mensajes e imágenes sí se encolan.
 
-Prueba cada flujo con un usuario vendedor activo: que vea solo sus pedidos, cobre uno listo para retirar y compruebe recibo + estado entregado, abra/cierre caja y compare diferencia, registre una merma válida y otra superior al stock, programe una recolección evitando la fecha duplicada, y envíe texto e imagen en un chat creado por admin. Ejecuta primero el SQL de vendedor antes de probar las nuevas operaciones.
+Prueba cada flujo con un usuario vendedor activo: que vea solo sus pedidos, avance uno, cancele otro sin pago y compruebe la devolución del stock, cobre uno listo para retirar y compruebe recibo + estado entregado, abra/cierre el corte diario y compare diferencia, registre una merma válida y otra superior al stock, programe una recolección evitando la fecha duplicada, y envíe texto e imagen en un chat creado por admin. Ejecuta primero el SQL de vendedor y las correcciones indicadas antes de probar las operaciones.
 
 El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. En la PWA el login carga el perfil asociado a Auth y dirige según su rol; el endpoint anterior también consultaba `/api/auth/me/` después de obtener los tokens para leer ese rol.
 
