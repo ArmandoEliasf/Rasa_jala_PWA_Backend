@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { cacheProfile, getCachedProfile, getCatalogRows, getOfflinePendingCount, isNetworkError, onOfflineQueueChange, onOfflineSyncComplete, queueCatalogWrite, saveCatalogRows, syncCatalogWrites } from './lib/offline'
 import { AuditAdmin, ChatAdmin, PaymentsAdmin, PickupsAdmin, SettlementsAdmin, UsersAdmin, WasteAdmin } from './AdminOperations'
 import { SellerPortal } from './SellerPortal'
 import type { AdminSection, Profile, RoleName } from './types'
@@ -114,18 +115,37 @@ function App() {
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
   }, [])
 
+  useEffect(() => {
+    if (!supabase) return
+    const client = supabase
+    const sync = () => { void syncCatalogWrites(client).catch(() => undefined) }
+    if (navigator.onLine) sync()
+    const { data: { subscription } } = client.auth.onAuthStateChange(() => { window.setTimeout(sync, 0) })
+    window.addEventListener('online', sync)
+    return () => { window.removeEventListener('online', sync); subscription.unsubscribe() }
+  }, [])
+
   const loadProfile = useCallback(async (userId: string, email = '') => {
     if (!supabase) return
     const client = supabase
-    const { data, error } = await client.from('perfiles')
-      .select('id,nombres,apellido_paterno,apellido_materno,telefono,domicilio,activo,rol_id,roles(nombre,descripcion)')
-      .eq('id', userId).maybeSingle()
-    if (error) throw error
-    if (!data) throw new Error('Tu cuenta todavía no tiene un perfil Rassa. Pide al administrador que revise tu registro.')
-    const roleValue = Array.isArray(data.roles) ? data.roles[0] : data.roles
-    const nextProfile = { ...data, email, roles: roleValue } as Profile
+    let nextProfile: Profile
+    try {
+      const { data, error } = await client.from('perfiles')
+        .select('id,nombres,apellido_paterno,apellido_materno,telefono,domicilio,activo,rol_id,roles(nombre,descripcion)')
+        .eq('id', userId).maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('Tu cuenta todavía no tiene un perfil Rassa. Pide al administrador que revise tu registro.')
+      const roleValue = Array.isArray(data.roles) ? data.roles[0] : data.roles
+      nextProfile = { ...data, email, roles: roleValue } as Profile
+      await cacheProfile(nextProfile)
+    } catch (cause) {
+      if (!isNetworkError(cause)) throw cause
+      const cached = await getCachedProfile(userId)
+      if (!cached) throw new Error('No hay un perfil guardado para usar sin conexión. Conéctate una vez e inicia sesión para preparar este dispositivo.')
+      nextProfile = { ...cached, email: email || cached.email }
+    }
     if (!nextProfile.activo) throw new Error('Esta cuenta está desactivada. Contacta al equipo administrador.')
-    if (!['administrador', 'vendedor'].includes(nextProfile.roles?.nombre ?? '')) throw new Error('Este acceso es exclusivo para los perfiles de administración y ventas.')
+    if (!['administrador', 'vendedor', 'comprador', 'agricultor'].includes(nextProfile.roles?.nombre ?? '')) throw new Error('Tu cuenta no tiene un rol Rassa válido. Contacta al administrador.')
     setProfile(nextProfile)
   }, [])
 
@@ -158,6 +178,36 @@ function App() {
       await supabase.auth.signOut()
       setAuthError(cause instanceof Error ? cause.message : 'No se pudo cargar el perfil.')
     }
+  }
+
+  const register = async (input: { email: string; password: string; nombres: string; apellidoPaterno: string; apellidoMaterno: string; telefono: string; domicilio: string; role: 'comprador' | 'vendedor' }) => {
+    if (!supabase) return 'Supabase no está configurado.'
+    const { data, error } = await supabase.auth.signUp({
+      email: input.email.trim(),
+      password: input.password,
+      options: {
+        emailRedirectTo: `${window.location.origin}/`,
+        data: {
+          rol_publico: input.role,
+          nombres: input.nombres.trim(),
+          apellido_paterno: input.apellidoPaterno.trim(),
+          apellido_materno: input.apellidoMaterno.trim() || null,
+          telefono: input.telefono.trim() || null,
+          domicilio: input.domicilio.trim() || null,
+        },
+      },
+    })
+    if (error) return error.message
+    if (data.session && data.user) {
+      try {
+        await loadProfile(data.user.id, data.user.email ?? input.email.trim())
+        return 'Cuenta creada. Ya puedes comenzar.'
+      } catch (cause) {
+        await supabase.auth.signOut()
+        return cause instanceof Error ? cause.message : 'La cuenta se creó, pero no se pudo abrir la sesión.'
+      }
+    }
+    return 'Cuenta creada. Revisa tu correo para confirmar la dirección antes de iniciar sesión.'
   }
 
   const resetPassword = async (email: string) => {
@@ -227,8 +277,9 @@ function App() {
   if (checking) return <div className="splash"><div className="splash-logo"><Leaf size={25} /></div><div className="loader" /><span>Preparando tu espacio...</span></div>
   if (!isSupabaseConfigured) return <SetupScreen />
   if (recoveryMode) return <RecoveryScreen onUpdate={finishPasswordReset} error={authError} />
-  if (!profile) return <LoginScreen onSignIn={signIn} onForgotPassword={resetPassword} error={authError} dark={dark} toggleTheme={toggle} />
+  if (!profile) return <LoginScreen onSignIn={signIn} onRegister={register} onForgotPassword={resetPassword} error={authError} dark={dark} toggleTheme={toggle} />
   if (profile.roles?.nombre === 'vendedor') return <SellerPortal profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
+  if (profile.roles?.nombre === 'comprador' || profile.roles?.nombre === 'agricultor') return <RoleLanding profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
 
   return <div className="app-shell">
     {mobileNav && <button className="mobile-scrim" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
@@ -242,9 +293,9 @@ function App() {
         })}</div>)}
       </nav>
       <div className="sidebar-bottom">
-        <div className={`offline-pill ${online ? '' : 'offline'}`}><span className="online-indicator" /> {online ? 'Conectado' : 'Sin conexión'} <span className="offline-caption">· {online ? 'red disponible' : 'panel requiere internet'}</span></div>
+        <div className={`offline-pill ${online ? '' : 'offline'}`}><span className="online-indicator" /> {online ? 'Conectado' : 'Sin conexión'} <span className="offline-caption">· {online ? 'red disponible' : 'catálogo local disponible'}</span></div>
         <button className={`nav-item ${active === 'perfil' ? 'selected' : ''}`} onClick={() => { setActive('perfil'); setMobileNav(false) }}><UserRound size={17} /><span>Mi perfil</span></button>
-        <div className="side-user"><div className="avatar avatar-green">{initials(profile)}</div><div className="side-user-text"><strong>{fullName(profile)}</strong><span>Administrador</span></div><button className="icon-button side-logout" title="Cerrar sesión" onClick={signOut}><LogOut size={16} /></button></div>
+        <div className="side-user"><div className="avatar avatar-green">{initials(profile)}</div><div className="side-user-text"><strong>{fullName(profile)}</strong><span>{roleLabels[profile.roles?.nombre ?? 'administrador']}</span></div><button className="icon-button side-logout" title="Cerrar sesión" onClick={signOut}><LogOut size={16} /></button></div>
       </div>
     </aside>
 
@@ -267,30 +318,49 @@ function SetupScreen() {
   return <div className="setup-screen"><div className="setup-card"><div className="brand-mark setup-mark"><Leaf size={24} /></div><span className="eyebrow">CONFIGURACIÓN INICIAL</span><h1>Conecta Rassa con Supabase</h1><p>La interfaz está lista para configurarse. Agrega la URL y la clave pública de tu proyecto en el archivo <code>.env.local</code>.</p><div className="setup-code"><span>VITE_SUPABASE_URL=...</span><span>VITE_SUPABASE_PUBLISHABLE_KEY=...</span></div><p className="setup-footnote">Usa únicamente la clave publicable. Nunca coloques la clave <code>service_role</code> en una PWA.</p></div></div>
 }
 
-function LoginScreen({ onSignIn, onForgotPassword, error, dark, toggleTheme }: { onSignIn: (email: string, password: string) => Promise<void>; onForgotPassword: (email: string) => Promise<void>; error: string; dark: boolean; toggleTheme: () => void }) {
+function LoginScreen({ onSignIn, onRegister, onForgotPassword, error, dark, toggleTheme }: { onSignIn: (email: string, password: string) => Promise<void>; onRegister: (input: { email: string; password: string; nombres: string; apellidoPaterno: string; apellidoMaterno: string; telefono: string; domicilio: string; role: 'comprador' | 'vendedor' }) => Promise<string>; onForgotPassword: (email: string) => Promise<void>; error: string; dark: boolean; toggleTheme: () => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [passwordConfirmation, setPasswordConfirmation] = useState('')
+  const [nombres, setNombres] = useState('')
+  const [apellidoPaterno, setApellidoPaterno] = useState('')
+  const [apellidoMaterno, setApellidoMaterno] = useState('')
+  const [telefono, setTelefono] = useState('')
+  const [domicilio, setDomicilio] = useState('')
+  const [role, setRole] = useState<'comprador' | 'vendedor'>('comprador')
+  const [registerMode, setRegisterMode] = useState(false)
+  const [localMessage, setLocalMessage] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    setLocalMessage('')
+    if (registerMode && password !== passwordConfirmation) { setLocalMessage('Las contraseñas no coinciden.'); return }
     setLoading(true)
-    await onSignIn(email.trim(), password)
+    if (registerMode) {
+      const result = await onRegister({ email, password, nombres, apellidoPaterno, apellidoMaterno, telefono, domicilio, role })
+      if (result.startsWith('Cuenta creada.')) {
+        setLocalMessage(result)
+        if (result.includes('Revisa tu correo')) setRegisterMode(false)
+      } else setLocalMessage(result)
+    } else await onSignIn(email.trim(), password)
     setLoading(false)
   }
   return <div className="login-shell">
-    <div className="login-decoration"><div className="decoration-grid" /><div className="login-brand"><Brand /></div><div className="login-quote"><div className="quote-mark">“</div><h1>Una red que<br /><em>alimenta comunidad.</em></h1><p>Productos locales, relaciones justas y una comunidad que crece en conjunto.</p><div className="quote-line" /><span>RED AGROECOLÓGICA · JALA, NAYARIT</span></div><div className="green-orb orb-one" /><div className="green-orb orb-two" /><div className="leaf-pattern"><Leaf /><Leaf /><Leaf /></div><div className="login-bottom">Cultivamos confianza, cosechamos futuro.</div></div>
-    <div className="login-main"><button className="icon-button login-theme" onClick={toggleTheme} title={dark ? 'Tema claro' : 'Tema oscuro'}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><div className="login-card"><div className="login-icon"><ShieldCheck size={22} /></div><span className="eyebrow">PANEL DE ADMINISTRACIÓN</span><h2>Qué gusto verte</h2><p className="login-subtitle">Inicia sesión para continuar con tu espacio de trabajo.</p>
+    <div className="login-decoration"><div className="decoration-grid" /><div className="login-brand"><Brand /></div><div className="login-quote"><div className="quote-mark">“</div><h1>Una red que<br /><em>alimenta comunidad.</em></h1><p>Productos locales, relaciones justas y una comunidad que crece en conjunto.</p><div className="quote-line" /></div><div className="green-orb orb-one" /><div className="green-orb orb-two" /><div className="leaf-pattern"><Leaf /><Leaf /><Leaf /></div><div className="login-bottom">Cultivamos confianza, cosechamos futuro.</div></div>
+    <div className={`login-main ${registerMode ? 'register-mode' : ''}`}><button className="icon-button login-theme" onClick={toggleTheme} title={dark ? 'Tema claro' : 'Tema oscuro'}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><div className={`login-card ${registerMode ? 'register-mode' : ''}`}><div className="login-icon"><ShieldCheck size={22} /></div><span className="eyebrow">{registerMode ? 'ÚNETE A RASSA JALA' : 'ACCESO A RASSA JALA'}</span><h2>{registerMode ? 'Crea tu cuenta' : 'Bienvenido de nuevo'}</h2><p className="login-subtitle">{registerMode ? 'Regístrate como comprador o vendedor.' : 'Inicia sesión y te llevaremos al espacio de tu perfil.'}</p>{!registerMode && <div className="login-role-list"><span>Administrador</span><span>Vendedor</span><span>Agricultor</span><span>Comprador</span></div>}
       <form onSubmit={submit} className="login-form">
+        {registerMode && <><label htmlFor="register-role">Quiero registrarme como</label><select id="register-role" className="register-select" value={role} onChange={(event) => setRole(event.target.value as 'comprador' | 'vendedor')}><option value="comprador">Comprador</option><option value="vendedor">Vendedor</option></select><div className="register-fields"><div><label htmlFor="register-names">Nombre(s)</label><input id="register-names" value={nombres} onChange={(event) => setNombres(event.target.value)} required maxLength={100} autoComplete="given-name" /></div><div><label htmlFor="register-lastname">Apellido paterno</label><input id="register-lastname" value={apellidoPaterno} onChange={(event) => setApellidoPaterno(event.target.value)} required maxLength={100} autoComplete="family-name" /></div><div><label htmlFor="register-maternal">Apellido materno <span>(opcional)</span></label><input id="register-maternal" value={apellidoMaterno} onChange={(event) => setApellidoMaterno(event.target.value)} maxLength={100} /></div><div><label htmlFor="register-phone">Teléfono <span>(opcional)</span></label><input id="register-phone" type="tel" value={telefono} onChange={(event) => setTelefono(event.target.value)} maxLength={20} pattern="[+0-9() -]{7,20}" title="Usa entre 7 y 20 caracteres: números, +, espacios o paréntesis." autoComplete="tel" /></div></div><label htmlFor="register-address">Domicilio <span>(opcional)</span></label><input className="register-text-input" id="register-address" value={domicilio} onChange={(event) => setDomicilio(event.target.value)} maxLength={300} autoComplete="street-address" />{role === 'vendedor' ? <p className="register-hint">El vendedor solo verá pedidos que administración le asigne.</p> : <p className="register-hint">El espacio para compras todavía está en desarrollo.</p>}</>}
         <label htmlFor="email">Correo electrónico</label>
-        <div className="input-wrap"><UserRound size={17} /><input id="email" type="email" autoComplete="username" placeholder="nombre@rassa.mx" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
-        <div className="password-label"><label htmlFor="password">Contraseña</label><button type="button" className="text-link" onClick={() => void onForgotPassword(email)}>¿La olvidaste?</button></div>
-        <div className="input-wrap"><ShieldCheck size={17} /><input id="password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="Ingresa tu contraseña" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} /><button type="button" className="input-action" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
-        <div className="form-security-note"><ShieldCheck size={14} /><span>La sesión se mantiene de forma segura en este dispositivo.</span></div>
-        {error && <div className={error.startsWith('Si el correo') || error.startsWith('Contraseña actualizada') ? 'form-success' : 'form-error'}>{error}</div>}
-        <button className="primary-button login-submit" type="submit" disabled={loading}>{loading ? <><span className="button-spinner" /> Verificando acceso...</> : <>Ingresar al panel <ArrowRight size={17} /></>}</button>
+        <div className="input-wrap"><UserRound size={17} /><input id="email" type="email" autoComplete="email" placeholder="nombre@correo.com" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
+        <div className="password-label"><label htmlFor="password">Contraseña</label>{!registerMode && <button type="button" className="text-link" onClick={() => void onForgotPassword(email)}>¿La olvidaste?</button>}</div>
+        <div className="input-wrap"><ShieldCheck size={17} /><input id="password" type={showPassword ? 'text' : 'password'} autoComplete={registerMode ? 'new-password' : 'current-password'} placeholder={registerMode ? 'Al menos 8 caracteres' : 'Ingresa tu contraseña'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={registerMode ? 8 : 6} /><button type="button" className="input-action" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
+        {registerMode && <><label htmlFor="password-confirmation">Confirmar contraseña</label><div className="input-wrap"><ShieldCheck size={17} /><input id="password-confirmation" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Repite tu contraseña" value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} required minLength={8} /></div></>}
+        {!registerMode && <div className="form-security-note"><ShieldCheck size={14} /><span>La sesión se mantiene de forma segura en este dispositivo.</span></div>}
+        {localMessage && <div className={localMessage.startsWith('Cuenta creada.') ? 'form-success' : 'form-error'}>{localMessage}</div>}{error && <div className={error.startsWith('Si el correo') || error.startsWith('Contraseña actualizada') ? 'form-success' : 'form-error'}>{error}</div>}
+        <button className="primary-button login-submit" type="submit" disabled={loading}>{loading ? <><span className="button-spinner" /> {registerMode ? 'Creando cuenta...' : 'Verificando acceso...'}</> : <>{registerMode ? 'Crear cuenta' : 'Ingresar a mi espacio'} <ArrowRight size={17} /></>}</button>
       </form>
-      <div className="login-security"><ShieldCheck size={15} /><span>Acceso seguro con autenticación protegida</span></div></div><div className="login-footer"><span>© 2026 Rassa JALA</span><span>Ayuda</span><span>Privacidad</span></div></div>
+      <div className="login-security"><ShieldCheck size={15} /><span>Acceso protegido según los permisos de tu cuenta</span></div><button className="register-switch" type="button" onClick={() => { setRegisterMode(!registerMode); setLocalMessage('') }}>{registerMode ? '¿Ya tienes una cuenta? Inicia sesión' : '¿Nuevo en Rassa? Crea una cuenta'}</button></div><div className="login-footer"><span>© 2026 Rassa JALA</span><span>Ayuda</span><span>Privacidad</span></div></div>
   </div>
 }
 
@@ -308,6 +378,20 @@ function RecoveryScreen({ onUpdate, error }: { onUpdate: (password: string) => P
     setSaving(false)
   }
   return <div className="recovery-shell"><form className="panel recovery-card" onSubmit={submit}><div className="login-icon"><ShieldCheck size={22} /></div><span className="eyebrow">SEGURIDAD DE LA CUENTA</span><h1>Crear contraseña nueva</h1><p>Elige una contraseña de al menos 8 caracteres para proteger tu cuenta.</p><label>Nueva contraseña<input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} /></label><label>Confirmar contraseña<input type="password" autoComplete="new-password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} required minLength={8} /></label>{(localError || error) && <div className="form-error">{localError || error}</div>}<button className="primary-button" type="submit" disabled={saving}>{saving ? 'Actualizando...' : 'Guardar contraseña'}</button></form></div>
+}
+
+function RoleLanding({ profile, dark, toggleTheme, onSignOut }: { profile: Profile; dark: boolean; toggleTheme: () => void; onSignOut: () => Promise<void> }) {
+  const role = profile.roles?.nombre ?? 'comprador'
+  const isBuyer = role === 'comprador'
+  const title = isBuyer ? 'Tu comunidad de compras' : 'Tu espacio agrícola'
+  const description = isBuyer
+    ? 'Aquí podrás explorar productos locales, armar pedidos y consultar tus compras.'
+    : 'Aquí podrás publicar tus productos, revisar existencias y coordinar recolecciones.'
+  const Icon = isBuyer ? ShoppingBasket : Leaf
+  return <div className="app-shell role-app-shell">
+    <aside className="sidebar"><div className="sidebar-top"><Brand /></div><div className="workspace-switch"><div className="workspace-icon"><Icon size={16} /></div><div><strong>Rassa JALA</strong><span>Mi espacio</span></div></div><nav className="primary-nav"><div className="nav-group"><span className="nav-label">MI CUENTA</span><div className="nav-item selected"><UserRound size={17} /><span>Inicio</span></div></div></nav><div className="sidebar-bottom"><div className="side-user"><div className="avatar avatar-green">{initials(profile)}</div><div className="side-user-text"><strong>{fullName(profile)}</strong><span>{roleLabels[role]}</span></div><button className="icon-button side-logout" title="Cerrar sesión" onClick={() => void onSignOut()}><LogOut size={16} /></button></div></div></aside>
+    <main className="main-area"><header className="topbar"><div className="breadcrumbs"><span>Rassa JALA</span><ArrowRight size={13} /><strong>Mi espacio</strong></div><div className="topbar-actions"><button className="icon-button theme-button" title={dark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'} onClick={toggleTheme}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><button className="secondary-button" onClick={() => void onSignOut()}><LogOut size={15} /> Cerrar sesión</button></div></header><section className="page-content role-home-content"><div className="module-eyebrow"><span className="module-mark"><Icon size={14} /></span>ESPACIO DE {isBuyer ? 'COMPRAS' : 'AGRICULTURA'}</div><h1 className="role-home-title">Hola, {profile.nombres}</h1><p className="role-home-subtitle">Iniciaste sesión como {roleLabels[role].toLocaleLowerCase()}.</p><div className="panel role-placeholder"><div className="role-placeholder-icon"><Icon size={25} /></div><span className="eyebrow">RASSA JALA</span><h2>{title}</h2><p>{description}</p><div className="role-placeholder-note"><CircleHelp size={16} /><span>Este módulo se habilitará en una siguiente etapa. Tu cuenta ya está lista y puedes volver más tarde.</span></div></div></section><footer className="page-footer"><span>© 2026 Rassa JALA</span><span><ShieldCheck size={13} /> Tu sesión está protegida</span><span>{roleLabels[role]}</span></footer></main>
+  </div>
 }
 
 function Dashboard({ profile, setActive, online }: { profile: Profile; setActive: (id: AdminSection) => void; online: boolean }) {
@@ -350,7 +434,7 @@ function Dashboard({ profile, setActive, online }: { profile: Profile; setActive
     <div className="section-heading"><div><h2>Resumen general</h2><p>Indicadores de tu comunidad Rassa.</p></div><span className="live-label"><span /> Datos en vivo</span></div>
     <div className="stats-grid">{cards.map((card) => { const Icon = card.icon; return <button className="stat-card" key={card.key} onClick={() => setActive(card.section)}><div className="stat-top"><span>{card.label}</span><i className={`stat-icon ${card.tint}`}><Icon size={18} /></i></div><div className="stat-number">{loading ? <span className="skeleton-number" /> : metrics[card.key] ?? '—'}</div><div className="stat-foot"><span>{card.change}</span><span className="stat-arrow"><ArrowRight size={15} /></span></div></button> })}</div>
     <div className="dashboard-columns"><section className="panel quick-panel"><div className="panel-heading"><div><h3>Accesos rápidos</h3><p>Atajos a las tareas frecuentes.</p></div><button className="more-button" onClick={() => setActive('usuarios')}>Ver todo <ArrowRight size={14} /></button></div><div className="quick-list">{shortcuts.map((item) => { const Icon = item.icon; return <button className="quick-row" onClick={() => setActive(item.section)} key={item.label}><span className="quick-icon"><Icon size={17} /></span><span className="quick-copy"><strong>{item.label}</strong><small>{item.detail}</small></span><ArrowRight size={15} className="quick-arrow" /></button> })}</div></section>
-    <section className="panel operation-panel"><div className="panel-heading"><div><h3>Actividad de la red</h3><p>Estado de los módulos principales.</p></div><Activity size={18} className="heading-icon" /></div><div className="operation-list"><OperationItem icon={CalendarDays} title="Publicaciones semanales" detail="Gestión de ciclos y disponibilidad" tone="green" onClick={() => setActive('publicaciones')} /><OperationItem icon={Truck} title="Pedidos y recolecciones" detail="Seguimiento y coordinación" tone="orange" onClick={() => setActive('pedidos')} /><OperationItem icon={Banknote} title="Pagos y liquidaciones" detail="Cortes y pagos a productores" tone="purple" onClick={() => setActive('pagos')} /></div><div className="operation-footer"><span className={`online-indicator ${online ? '' : 'offline-indicator'}`} /> {online ? 'Conexión disponible' : 'Sin conexión'} <span>·</span> {online ? 'Supabase accesible' : 'Los cambios no se sincronizan'}</div></section></div>
+    <section className="panel operation-panel"><div className="panel-heading"><div><h3>Actividad de la red</h3><p>Estado de los módulos principales.</p></div><Activity size={18} className="heading-icon" /></div><div className="operation-list"><OperationItem icon={CalendarDays} title="Publicaciones semanales" detail="Gestión de ciclos y disponibilidad" tone="green" onClick={() => setActive('publicaciones')} /><OperationItem icon={Truck} title="Pedidos y recolecciones" detail="Seguimiento y coordinación" tone="orange" onClick={() => setActive('pedidos')} /><OperationItem icon={Banknote} title="Pagos y liquidaciones" detail="Cortes y pagos a productores" tone="purple" onClick={() => setActive('pagos')} /></div><div className="operation-footer"><span className={`online-indicator ${online ? '' : 'offline-indicator'}`} /> {online ? 'Conexión disponible' : 'Sin conexión'} <span>·</span> {online ? 'Supabase accesible' : 'El catálogo guarda cambios pendientes'}</div></section></div>
     <div className="bottom-note"><div className="note-symbol"><HeartHandshake size={18} /></div><span><strong>La comunidad primero.</strong> Cada operación fortalece la red alimentaria local.</span><span className="note-flower">✿</span></div>
   </>
 }
@@ -809,6 +893,9 @@ function WeeklyCyclesAdmin() {
   </>
 }
 
+type CatalogTable = 'productos' | 'categorias' | 'unidades' | 'municipios' | 'localidades'
+type CatalogRow = Record<string, unknown> & { id: string }
+
 function CatalogAdmin({ profileId }: { profileId: string }) {
   const [resourceKey, setResourceKey] = useState('productos')
   const resource = catalogResources.find((item) => item.key === resourceKey) ?? catalogResources[0]
@@ -820,6 +907,7 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   const [refreshKey, setRefreshKey] = useState(0)
   const [loadError, setLoadError] = useState('')
   const [message, setMessage] = useState('')
+  const [pendingCount, setPendingCount] = useState(0)
   const [editing, setEditing] = useState<Record<string, unknown> | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
 
@@ -828,27 +916,53 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
     let live = true
     setLoading(true)
     setLoadError('')
-    void supabase.from(resource.table).select('*', { count: 'exact' }).limit(500).then(({ data, error }) => {
+    void (async () => {
+      const cached = await getCatalogRows(profileId, resource.key as CatalogTable)
       if (!live) return
-      if (error) setLoadError(error.message)
-      else setRows((data ?? []) as Record<string, unknown>[])
+      setRows(cached)
       setLoading(false)
+      if (!navigator.onLine) return
+      const { data, error } = await supabase.from(resource.table).select('*', { count: 'exact' }).limit(500)
+      if (!live) return
+      if (error) {
+        if (!cached.length && !isNetworkError(error)) setLoadError(error.message)
+        return
+      }
+      const fresh = (data ?? []) as Record<string, unknown>[]
+      await saveCatalogRows(profileId, resource.key as CatalogTable, fresh as CatalogRow[])
+      if (live) setRows(await getCatalogRows(profileId, resource.key as CatalogTable))
+    })().catch((error: unknown) => {
+      if (live && !isNetworkError(error)) setLoadError(error instanceof Error ? error.message : 'No se pudo cargar el catálogo.')
     })
     return () => { live = false }
-  }, [resource.table, refreshKey])
+  }, [profileId, resource.key, resource.table, refreshKey])
 
   useEffect(() => {
     if (!supabase) return
-    void Promise.all([
-      supabase.from('categorias').select('id,nombre').order('nombre'),
-      supabase.from('municipios').select('id,nombre').order('nombre'),
-    ]).then(([categories, municipalities]) => {
-      setOptions({
-        categorias: (categories.data ?? []) as { id: string; nombre: string }[],
-        municipios: (municipalities.data ?? []) as { id: string; nombre: string }[],
-      })
+    const client = supabase
+    let live = true
+    const loadOptions = async (table: 'categorias' | 'municipios') => {
+      const cached = await getCatalogRows(profileId, table)
+      if (!navigator.onLine) return cached as { id: string; nombre: string }[]
+      const { data, error } = await client.from(table).select('*').order('nombre')
+      if (error) return cached as { id: string; nombre: string }[]
+      await saveCatalogRows(profileId, table, (data ?? []) as CatalogRow[])
+      return await getCatalogRows(profileId, table) as { id: string; nombre: string }[]
+    }
+    void Promise.all([loadOptions('categorias'), loadOptions('municipios')]).then(([categorias, municipios]) => {
+      if (live) setOptions({ categorias, municipios })
     })
-  }, [refreshKey])
+    return () => { live = false }
+  }, [profileId, refreshKey])
+
+  useEffect(() => {
+    let live = true
+    const update = () => { void getOfflinePendingCount(profileId).then((count) => { if (live) setPendingCount(count) }) }
+    update()
+    const unsubscribeQueue = onOfflineQueueChange(update)
+    const unsubscribeSync = onOfflineSyncComplete(() => { update(); setRefreshKey((value) => value + 1) })
+    return () => { live = false; unsubscribeQueue(); unsubscribeSync() }
+  }, [profileId])
 
   const filtered = rows.filter((row) => JSON.stringify(row).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
   const closeForm = () => { setEditing(null); setDraft({}); setLoadError('') }
@@ -872,13 +986,20 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
     }
     if (resource.key === 'productos' && !editing?.id) payload.creado_por = profileId
     if (resource.statusKey && !editing?.id) payload[resource.statusKey] = true
-    const result = editing?.id
-      ? await supabase.from(resource.table).update(payload).eq('id', String(editing.id))
-      : await supabase.from(resource.table).insert(payload)
-    if (result.error) setLoadError(result.error.message)
+    const table = resource.key as CatalogTable
+    const rowId = String(editing?.id ?? crypto.randomUUID())
+    const operation = editing?.id ? 'update' : 'insert'
+    const result = navigator.onLine
+      ? operation === 'update'
+        ? await supabase.from(resource.table).update(payload).eq('id', rowId)
+        : await supabase.from(resource.table).insert({ id: rowId, ...payload })
+      : { error: new Error('offline') }
+    if (result.error && !isNetworkError(result.error)) setLoadError(result.error.message)
     else {
-      setMessage(editing?.id ? 'Registro actualizado.' : 'Registro creado.')
+      if (result.error) await queueCatalogWrite({ userId: profileId, table, rowId, operation, payload })
+      setMessage(result.error ? 'Guardado en este dispositivo; pendiente de sincronizar.' : (editing?.id ? 'Registro actualizado.' : 'Registro creado.'))
       closeForm()
+      if (result.error) setRows(await getCatalogRows(profileId, table))
       setRefreshKey((value) => value + 1)
     }
     setSaving(false)
@@ -887,9 +1008,17 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   const toggleStatus = async (row: Record<string, unknown>) => {
     if (!supabase || !resource.statusKey) return
     const key = resource.statusKey
-    const { error } = await supabase.from(resource.table).update({ [key]: !row[key] }).eq('id', String(row.id))
-    if (error) setLoadError(error.message)
-    else { setMessage(row[key] ? 'Registro desactivado.' : 'Registro restaurado.'); setRefreshKey((value) => value + 1) }
+    const payload = { [key]: !row[key] }
+    const result = navigator.onLine
+      ? await supabase.from(resource.table).update(payload).eq('id', String(row.id))
+      : { error: new Error('offline') }
+    if (result.error && !isNetworkError(result.error)) setLoadError(result.error.message)
+    else {
+      if (result.error) await queueCatalogWrite({ userId: profileId, table: resource.key as CatalogTable, rowId: String(row.id), operation: 'update', payload })
+      setMessage(result.error ? 'Cambio guardado; pendiente de sincronizar.' : (row[key] ? 'Registro desactivado.' : 'Registro restaurado.'))
+      if (result.error) setRows(await getCatalogRows(profileId, resource.key as CatalogTable))
+      setRefreshKey((value) => value + 1)
+    }
   }
 
   const labelFor = (column: string, value: unknown) => {
@@ -901,12 +1030,13 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   return <>
     <div className="module-header"><div><div className="module-eyebrow"><span className="module-mark"><Apple size={14} /></span>PRODUCTOS Y UBICACIÓN</div><h1>Catálogo</h1><p>Administra productos, categorías, unidades y ubicaciones de la red.</p></div><div className="module-toolbar"><button className="secondary-button" onClick={() => setRefreshKey((value) => value + 1)}><Activity size={15} /> Actualizar</button><button className="primary-button" onClick={openCreate}><Plus size={15} /> Nuevo {resource.title.toLocaleLowerCase()}</button></div></div>
     <div className="management-tabs" role="tablist" aria-label="Secciones del catálogo">{catalogResources.map((item) => <button key={item.key} role="tab" aria-selected={resourceKey === item.key} className={resourceKey === item.key ? 'active' : ''} onClick={() => { setResourceKey(item.key); setSearch(''); closeForm() }}>{item.title}</button>)}</div>
+    {!navigator.onLine && <div className="offline-sync-banner"><span className="offline-indicator" /> Estás sin conexión. El catálogo guardado sigue disponible{pendingCount ? `; ${pendingCount} cambio${pendingCount === 1 ? '' : 's'} pendiente${pendingCount === 1 ? '' : 's'} de sincronizar` : ''}.</div>}
     {loadError && !editing && <div className="inline-notice"><CircleHelp size={16} />{loadError}</div>}
     {message && <div className="form-success">{message}</div>}
     <div className="panel data-preview"><div className="panel-heading"><div><h3>{resource.title}</h3><p>{loading ? 'Cargando…' : `${filtered.length} de ${rows.length} registros`}</p></div><label className="table-search"><span>Buscar</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Buscar ${resource.title.toLocaleLowerCase()}`} /></label></div>
-      {filtered.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{resource.columns.map((column) => <th key={column}>{columnLabel(column)}</th>)}<th>Acciones</th></tr></thead><tbody>{filtered.map((row) => <tr key={String(row.id)}>{resource.columns.map((column) => <td key={column}>{labelFor(column, row[column])}</td>)}<td><div className="row-actions"><button className="secondary-button compact-button" onClick={() => openEdit(row)}>Editar</button>{resource.statusKey && <button className={`status-toggle ${row[resource.statusKey] ? 'is-active' : ''}`} onClick={() => void toggleStatus(row)}>{row[resource.statusKey] ? 'Activo' : 'Restaurar'}</button>}</div></td></tr>)}</tbody></table></div> : <div className="empty-table"><div className="empty-illustration"><Package size={26} /></div><strong>{loading ? 'Cargando catálogo…' : search ? 'Sin coincidencias' : `No hay ${resource.title.toLocaleLowerCase()}`}</strong><span>{search ? 'Prueba otro texto.' : 'Agrega el primer registro para este catálogo.'}</span></div>}
+      {filtered.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{resource.columns.map((column) => <th key={column}>{columnLabel(column)}</th>)}<th>Acciones</th></tr></thead><tbody>{filtered.map((row) => <tr key={String(row.id)}>{resource.columns.map((column) => <td key={column}>{labelFor(column, row[column])}</td>)}<td><div className="row-actions">{row.__offlinePending === true && <span className="pending-sync-label" title={String(row.__offlineError ?? 'Se enviará al recuperar conexión.')}>{row.__offlineError ? 'Revisar sync' : 'Pendiente sync'}</span>}<button className="secondary-button compact-button" onClick={() => openEdit(row)}>Editar</button>{resource.statusKey && <button className={`status-toggle ${row[resource.statusKey] ? 'is-active' : ''}`} onClick={() => void toggleStatus(row)}>{row[resource.statusKey] ? 'Activo' : 'Restaurar'}</button>}</div></td></tr>)}</tbody></table></div> : <div className="empty-table"><div className="empty-illustration"><Package size={26} /></div><strong>{loading ? 'Cargando catálogo…' : search ? 'Sin coincidencias' : `No hay ${resource.title.toLocaleLowerCase()}`}</strong><span>{search ? 'Prueba otro texto.' : 'Agrega el primer registro para este catálogo.'}</span></div>}
     </div>
-    {editing !== null && <div className="form-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm() }}><form className="panel form-modal" role="dialog" aria-modal="true" aria-labelledby="catalog-form-title" onSubmit={(event) => void save(event)}><div className="panel-heading"><div><h3 id="catalog-form-title">{editing.id ? 'Editar' : 'Nuevo'} {resource.title.toLocaleLowerCase()}</h3><p>Los cambios se guardan en Supabase.</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={closeForm}><X size={17} /></button></div><div className="module-form">{resource.fields.map((field) => <label key={field.key} className={field.kind === 'textarea' ? 'form-wide' : ''}>{field.kind === 'checkbox' ? <span className="checkbox-field"><input type="checkbox" checked={Boolean(draft[field.key])} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.checked }))} />{field.label}</span> : <>{field.label}{field.kind === 'select' ? <select value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}><option value="">Selecciona…</option>{(options[field.source ?? ''] ?? []).map((option) => <option key={option.id} value={option.id}>{option.nombre}</option>)}</select> : field.kind === 'textarea' ? <textarea value={String(draft[field.key] ?? '')} rows={3} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} />}</>}</label>)}</div>{loadError && <div className="form-error">{loadError}</div>}<div className="form-actions"><button type="button" className="secondary-button" onClick={closeForm}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button></div></form></div>}
+    {editing !== null && <div className="form-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm() }}><form className="panel form-modal" role="dialog" aria-modal="true" aria-labelledby="catalog-form-title" onSubmit={(event) => void save(event)}><div className="panel-heading"><div><h3 id="catalog-form-title">{editing.id ? 'Editar' : 'Nuevo'} {resource.title.toLocaleLowerCase()}</h3><p>{navigator.onLine ? 'Los cambios se guardan en Supabase.' : 'Se guardarán en este dispositivo y se sincronizarán al volver la conexión.'}</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={closeForm}><X size={17} /></button></div><div className="module-form">{resource.fields.map((field) => <label key={field.key} className={field.kind === 'textarea' ? 'form-wide' : ''}>{field.kind === 'checkbox' ? <span className="checkbox-field"><input type="checkbox" checked={Boolean(draft[field.key])} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.checked }))} />{field.label}</span> : <>{field.label}{field.kind === 'select' ? <select value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}><option value="">Selecciona…</option>{(options[field.source ?? ''] ?? []).map((option) => <option key={option.id} value={option.id}>{option.nombre}</option>)}</select> : field.kind === 'textarea' ? <textarea value={String(draft[field.key] ?? '')} rows={3} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} />}</>}</label>)}</div>{loadError && <div className="form-error">{loadError}</div>}<div className="form-actions"><button type="button" className="secondary-button" onClick={closeForm}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button></div></form></div>}
   </>
 }
 

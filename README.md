@@ -54,11 +54,22 @@ Haz esta prueba con una dirección de correo a la que tengas acceso y que todav�
 3. En el menú, abre **Usuarios y roles**. Completa **Correo electrónico**, **Rol inicial**, **Nombre(s)** y **Apellido paterno**; el apellido materno y el teléfono son opcionales. Pulsa **Enviar invitación**.
 4. Verifica el mensaje de confirmación en la aplicación y revisa la bandeja de entrada del correo invitado, incluida la carpeta de spam. El correo debe llegar desde el remitente configurado.
 5. Abre el enlace de invitación. La aplicación mostrará el formulario para establecer una contraseña. Guárdala y después inicia sesión desde la pantalla principal con ese correo y contraseña.
-6. Comprueba que la cuenta aparezca en **Usuarios y roles** con el rol elegido y acceso activo. Las cuentas vendedoras activas pueden iniciar sesión en el módulo de pedidos; el panel de administración sigue reservado al rol administrador. Comprador y agricultor todavía no tienen su espacio de usuario en la PWA.
+6. Comprueba que la cuenta aparezca en **Usuarios y roles** con el rol elegido y acceso activo. La aplicación dirige cada cuenta activa a su espacio según el rol; comprador y agricultor muestran una pantalla de bienvenida mientras se construyen esos módulos.
 
 **Si no llega o falla el enlace:** confirma que la dirección no estuviera registrada previamente; revisa el estado del envío en los logs de Auth/proveedor SMTP; verifica que el `APP_URL` corresponda al sitio que abriste y que esa URL esté permitida en **Authentication → URL Configuration → Redirect URLs**. Para errores de acceso de la función, confirma que `admin-users` esté activa y desplegada. No compartas ni incluyas en capturas la contraseña SMTP, la API key del proveedor ni claves de Supabase.
 
 Para preparar cuentas de prueba, sigue [`README_USUARIOS_DE_PRUEBA.md`](README_USUARIOS_DE_PRUEBA.md) y ejecuta [`usuarios_prueba_supabase.sql`](usuarios_prueba_supabase.sql) después de crear primero las cuentas en Supabase Auth.
+
+### Registro público
+
+La pantalla **Crear una cuenta** permite registrarse como comprador o vendedor. No permite crear administradores ni agricultores. Las cuentas de vendedor quedan limitadas a los pedidos que el administrador les asigne.
+
+1. Ejecuta [`sql/public_registration_supabase.sql`](sql/public_registration_supabase.sql) en Supabase SQL Editor.
+2. En **Authentication → Settings**, permite nuevos registros y conserva **Confirm email** habilitado para uso real.
+3. En **Authentication → URL Configuration**, agrega la URL de desarrollo (`http://localhost:5174/**`) y la URL Netlify del sitio a **Redirect URLs**.
+4. Abre **Crear una cuenta**, completa los datos y confirma el correo si Auth lo solicita. Tras confirmar, inicia sesión con la cuenta.
+
+El formulario no necesita un dominio propio. Para que personas fuera del equipo puedan confirmar su correo, sí necesitas configurar un SMTP que pueda enviarles mensajes: el remitente predeterminado de Supabase solo entrega a direcciones del equipo de la organización y tiene un límite de 2 correos por hora. Para probarlo sin dominio puedes desactivar temporalmente **Confirm email**, pero no lo dejes así en un sitio público porque Auth aceptará correos sin verificar. Supabase también documenta una configuración de SMTP de Google con contraseña de aplicación; consulta los requisitos de seguridad de Google antes de elegirla.
 
 ## Configuración local
 
@@ -95,7 +106,8 @@ npm run dev
 
 - Inicio de sesión con correo y contraseña mediante Supabase Auth.
 - Recuperación de contraseña por correo.
-- Solo permite entrar a perfiles activos con rol administrador o vendedor; los demás módulos siguen pendientes.
+- Permite iniciar sesión a todos los perfiles activos y muestra un espacio distinto por rol: panel admin, pedidos de vendedor y pantallas de bienvenida para comprador/agricultor mientras se completan esos módulos.
+- Registro público con Supabase Auth para comprador y vendedor; los roles administrador y agricultor permanecen protegidos.
 - Los perfiles vendedor activos entran a un espacio separado con sus pedidos asignados, detalle, historial y avance seguro de estados.
 - La sesión de autenticación se guarda en `sessionStorage` y el panel cierra la sesión después de 30 minutos sin actividad. La opción del navegador para restaurar pestañas puede restaurar también su sesión; la expiración por inactividad se aplica al volver a abrirla.
 - Edición del perfil personal (nombre, apellidos, teléfono y domicilio); el correo se muestra desde Auth y se cambia desde un flujo separado de Auth.
@@ -106,16 +118,25 @@ npm run dev
 - Auditoría automática de cambios en cuentas y operaciones, sin almacenar valores personales modificados.
 - Pagos de liquidación asociados al método, monto y referencia antes de cambiar su estado a pagada.
 - Tema claro y oscuro, recordado en el dispositivo.
-- Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas. La edición de perfil y los datos administrativos requieren conexión en esta primera entrega.
+- Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas para volver a abrir la app sin conexión.
+- El catálogo administrativo (productos, categorías, unidades, municipios y localidades) guarda datos localmente y encola altas, ediciones y cambios de estado sin conexión. Los UUID locales permiten referenciar categorías y municipios creados en el mismo dispositivo antes de sincronizar.
+- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances de estado para validarlos en Supabase al recuperar la conexión.
+- El chat administrativo conserva conversaciones y mensajes consultados previamente. Permite redactar mensajes e imágenes de hasta 10 MiB sin conexión; el envío se completa al reconectar.
+- El perfil se guarda localmente para abrir una sesión ya autenticada cuando la red falla. El primer inicio de sesión requiere conexión.
 
-La PWA sigue requiriendo conexión para las operaciones administrativas y el módulo vendedor; la cola offline de cambios y mensajes queda para una fase posterior.
+La administración de pedidos, ciclos semanales, usuarios, pagos, familias, recolecciones, mermas, liquidaciones, perfil y creación de conversaciones sigue requiriendo conexión. El acceso offline a chat se limita al módulo administrativo; los cambios pendientes se guardan en IndexedDB de ese navegador y se sincronizan automáticamente al reconectar; no se comparten entre dispositivos.
 
 ### Módulo vendedor
 
 Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. La función `vendedor_avanzar_pedido` valida en la base de datos que el usuario tenga rol vendedor activo, que el pedido esté asignado a su cuenta y que el cambio siga la secuencia permitida. El módulo solo muestra pedidos asignados y permite avanzar su estado; no permite reasignar ni cancelar pedidos.
 
-El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. La PWA actual aún no incluye pantalla de registro público: las cuentas se crean por invitación administrativa. Antes de habilitar registro abierto de vendedores, conviene definir cómo revisará administración las nuevas cuentas y las asignaciones de pedidos.
+El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. En la PWA el login carga el perfil asociado a Auth y dirige según su rol; el endpoint anterior también consultaba `/api/auth/me/` después de obtener los tokens para leer ese rol.
 
-## Modo sin conexión previsto
+## Probar el modo sin conexión
 
-El service worker actual permite volver a abrir el shell de la PWA y sus recursos cacheados. Aún no implementa una cola local de pedidos o mensajes. En fases posteriores, los pedidos y mensajes redactados sin conexión se guardarán localmente, mostrarán estado pendiente y se validarán/sincronizarán al volver la conexión; el stock no se reservará offline.
+1. Abre la PWA con internet e inicia sesión. Visita las categorías y demás pestañas de catálogo, abre los pedidos que quieras consultar y entra a las conversaciones e imágenes que necesites tener disponibles.
+2. En Netlify, instala la PWA desde el navegador. Para probar en desarrollo, inicia `npm run dev -- --port 5174 --strictPort` y usa localhost; el service worker de desarrollo está habilitado.
+3. Desconecta la red desde el sistema o las herramientas del navegador. El shell de la app, los datos guardados, la creación y edición de categorías y el avance de pedidos del vendedor siguen disponibles. Los mensajes y las imágenes se muestran como pendientes.
+4. Vuelve a conectar la red. La app envía los cambios pendientes a Supabase automáticamente. Los avances de pedido vuelven a validarse en el servidor y no reservan ni modifican stock mientras el dispositivo está desconectado.
+
+La sesión y los datos locales pertenecen al navegador/dispositivo donde se guardaron. Un inicio de sesión nuevo necesita internet, y los datos administrativos que no se hayan consultado previamente no están disponibles sin conexión.
