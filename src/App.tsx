@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { cacheProfile, getCachedProfile, getCatalogRows, getOfflinePendingCount, isNetworkError, onOfflineQueueChange, onOfflineSyncComplete, queueCatalogWrite, saveCatalogRows, syncCatalogWrites } from './lib/offline'
 import { AuditAdmin, ChatAdmin, PaymentsAdmin, PickupsAdmin, SettlementsAdmin, UsersAdmin, WasteAdmin } from './AdminOperations'
 import { SellerPortal } from './SellerPortal'
 import type { AdminSection, Profile, RoleName } from './types'
@@ -114,16 +115,35 @@ function App() {
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
   }, [])
 
+  useEffect(() => {
+    if (!supabase) return
+    const client = supabase
+    const sync = () => { void syncCatalogWrites(client).catch(() => undefined) }
+    if (navigator.onLine) sync()
+    const { data: { subscription } } = client.auth.onAuthStateChange(() => { window.setTimeout(sync, 0) })
+    window.addEventListener('online', sync)
+    return () => { window.removeEventListener('online', sync); subscription.unsubscribe() }
+  }, [])
+
   const loadProfile = useCallback(async (userId: string, email = '') => {
     if (!supabase) return
     const client = supabase
-    const { data, error } = await client.from('perfiles')
-      .select('id,nombres,apellido_paterno,apellido_materno,telefono,domicilio,activo,rol_id,roles(nombre,descripcion)')
-      .eq('id', userId).maybeSingle()
-    if (error) throw error
-    if (!data) throw new Error('Tu cuenta todavía no tiene un perfil Rassa. Pide al administrador que revise tu registro.')
-    const roleValue = Array.isArray(data.roles) ? data.roles[0] : data.roles
-    const nextProfile = { ...data, email, roles: roleValue } as Profile
+    let nextProfile: Profile
+    try {
+      const { data, error } = await client.from('perfiles')
+        .select('id,nombres,apellido_paterno,apellido_materno,telefono,domicilio,activo,rol_id,roles(nombre,descripcion)')
+        .eq('id', userId).maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('Tu cuenta todavía no tiene un perfil Rassa. Pide al administrador que revise tu registro.')
+      const roleValue = Array.isArray(data.roles) ? data.roles[0] : data.roles
+      nextProfile = { ...data, email, roles: roleValue } as Profile
+      await cacheProfile(nextProfile)
+    } catch (cause) {
+      if (!isNetworkError(cause)) throw cause
+      const cached = await getCachedProfile(userId)
+      if (!cached) throw new Error('No hay un perfil guardado para usar sin conexión. Conéctate una vez e inicia sesión para preparar este dispositivo.')
+      nextProfile = { ...cached, email: email || cached.email }
+    }
     if (!nextProfile.activo) throw new Error('Esta cuenta está desactivada. Contacta al equipo administrador.')
     if (!['administrador', 'vendedor', 'comprador', 'agricultor'].includes(nextProfile.roles?.nombre ?? '')) throw new Error('Tu cuenta no tiene un rol Rassa válido. Contacta al administrador.')
     setProfile(nextProfile)
@@ -273,7 +293,7 @@ function App() {
         })}</div>)}
       </nav>
       <div className="sidebar-bottom">
-        <div className={`offline-pill ${online ? '' : 'offline'}`}><span className="online-indicator" /> {online ? 'Conectado' : 'Sin conexión'} <span className="offline-caption">· {online ? 'red disponible' : 'panel requiere internet'}</span></div>
+        <div className={`offline-pill ${online ? '' : 'offline'}`}><span className="online-indicator" /> {online ? 'Conectado' : 'Sin conexión'} <span className="offline-caption">· {online ? 'red disponible' : 'catálogo local disponible'}</span></div>
         <button className={`nav-item ${active === 'perfil' ? 'selected' : ''}`} onClick={() => { setActive('perfil'); setMobileNav(false) }}><UserRound size={17} /><span>Mi perfil</span></button>
         <div className="side-user"><div className="avatar avatar-green">{initials(profile)}</div><div className="side-user-text"><strong>{fullName(profile)}</strong><span>{roleLabels[profile.roles?.nombre ?? 'administrador']}</span></div><button className="icon-button side-logout" title="Cerrar sesión" onClick={signOut}><LogOut size={16} /></button></div>
       </div>
@@ -327,7 +347,7 @@ function LoginScreen({ onSignIn, onRegister, onForgotPassword, error, dark, togg
     setLoading(false)
   }
   return <div className="login-shell">
-    <div className="login-decoration"><div className="decoration-grid" /><div className="login-brand"><Brand /></div><div className="login-quote"><div className="quote-mark">“</div><h1>Una red que<br /><em>alimenta comunidad.</em></h1><p>Productos locales, relaciones justas y una comunidad que crece en conjunto.</p><div className="quote-line" /><span>RED AGROECOLÓGICA · JALA, NAYARIT</span></div><div className="green-orb orb-one" /><div className="green-orb orb-two" /><div className="leaf-pattern"><Leaf /><Leaf /><Leaf /></div><div className="login-bottom">Cultivamos confianza, cosechamos futuro.</div></div>
+    <div className="login-decoration"><div className="decoration-grid" /><div className="login-brand"><Brand /></div><div className="login-quote"><div className="quote-mark">“</div><h1>Una red que<br /><em>alimenta comunidad.</em></h1><p>Productos locales, relaciones justas y una comunidad que crece en conjunto.</p><div className="quote-line" /></div><div className="green-orb orb-one" /><div className="green-orb orb-two" /><div className="leaf-pattern"><Leaf /><Leaf /><Leaf /></div><div className="login-bottom">Cultivamos confianza, cosechamos futuro.</div></div>
     <div className={`login-main ${registerMode ? 'register-mode' : ''}`}><button className="icon-button login-theme" onClick={toggleTheme} title={dark ? 'Tema claro' : 'Tema oscuro'}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><div className={`login-card ${registerMode ? 'register-mode' : ''}`}><div className="login-icon"><ShieldCheck size={22} /></div><span className="eyebrow">{registerMode ? 'ÚNETE A RASSA JALA' : 'ACCESO A RASSA JALA'}</span><h2>{registerMode ? 'Crea tu cuenta' : 'Bienvenido de nuevo'}</h2><p className="login-subtitle">{registerMode ? 'Regístrate como comprador o vendedor.' : 'Inicia sesión y te llevaremos al espacio de tu perfil.'}</p>{!registerMode && <div className="login-role-list"><span>Administrador</span><span>Vendedor</span><span>Agricultor</span><span>Comprador</span></div>}
       <form onSubmit={submit} className="login-form">
         {registerMode && <><label htmlFor="register-role">Quiero registrarme como</label><select id="register-role" className="register-select" value={role} onChange={(event) => setRole(event.target.value as 'comprador' | 'vendedor')}><option value="comprador">Comprador</option><option value="vendedor">Vendedor</option></select><div className="register-fields"><div><label htmlFor="register-names">Nombre(s)</label><input id="register-names" value={nombres} onChange={(event) => setNombres(event.target.value)} required maxLength={100} autoComplete="given-name" /></div><div><label htmlFor="register-lastname">Apellido paterno</label><input id="register-lastname" value={apellidoPaterno} onChange={(event) => setApellidoPaterno(event.target.value)} required maxLength={100} autoComplete="family-name" /></div><div><label htmlFor="register-maternal">Apellido materno <span>(opcional)</span></label><input id="register-maternal" value={apellidoMaterno} onChange={(event) => setApellidoMaterno(event.target.value)} maxLength={100} /></div><div><label htmlFor="register-phone">Teléfono <span>(opcional)</span></label><input id="register-phone" type="tel" value={telefono} onChange={(event) => setTelefono(event.target.value)} maxLength={20} pattern="[+0-9() -]{7,20}" title="Usa entre 7 y 20 caracteres: números, +, espacios o paréntesis." autoComplete="tel" /></div></div><label htmlFor="register-address">Domicilio <span>(opcional)</span></label><input className="register-text-input" id="register-address" value={domicilio} onChange={(event) => setDomicilio(event.target.value)} maxLength={300} autoComplete="street-address" />{role === 'vendedor' ? <p className="register-hint">El vendedor solo verá pedidos que administración le asigne.</p> : <p className="register-hint">El espacio para compras todavía está en desarrollo.</p>}</>}
@@ -414,7 +434,7 @@ function Dashboard({ profile, setActive, online }: { profile: Profile; setActive
     <div className="section-heading"><div><h2>Resumen general</h2><p>Indicadores de tu comunidad Rassa.</p></div><span className="live-label"><span /> Datos en vivo</span></div>
     <div className="stats-grid">{cards.map((card) => { const Icon = card.icon; return <button className="stat-card" key={card.key} onClick={() => setActive(card.section)}><div className="stat-top"><span>{card.label}</span><i className={`stat-icon ${card.tint}`}><Icon size={18} /></i></div><div className="stat-number">{loading ? <span className="skeleton-number" /> : metrics[card.key] ?? '—'}</div><div className="stat-foot"><span>{card.change}</span><span className="stat-arrow"><ArrowRight size={15} /></span></div></button> })}</div>
     <div className="dashboard-columns"><section className="panel quick-panel"><div className="panel-heading"><div><h3>Accesos rápidos</h3><p>Atajos a las tareas frecuentes.</p></div><button className="more-button" onClick={() => setActive('usuarios')}>Ver todo <ArrowRight size={14} /></button></div><div className="quick-list">{shortcuts.map((item) => { const Icon = item.icon; return <button className="quick-row" onClick={() => setActive(item.section)} key={item.label}><span className="quick-icon"><Icon size={17} /></span><span className="quick-copy"><strong>{item.label}</strong><small>{item.detail}</small></span><ArrowRight size={15} className="quick-arrow" /></button> })}</div></section>
-    <section className="panel operation-panel"><div className="panel-heading"><div><h3>Actividad de la red</h3><p>Estado de los módulos principales.</p></div><Activity size={18} className="heading-icon" /></div><div className="operation-list"><OperationItem icon={CalendarDays} title="Publicaciones semanales" detail="Gestión de ciclos y disponibilidad" tone="green" onClick={() => setActive('publicaciones')} /><OperationItem icon={Truck} title="Pedidos y recolecciones" detail="Seguimiento y coordinación" tone="orange" onClick={() => setActive('pedidos')} /><OperationItem icon={Banknote} title="Pagos y liquidaciones" detail="Cortes y pagos a productores" tone="purple" onClick={() => setActive('pagos')} /></div><div className="operation-footer"><span className={`online-indicator ${online ? '' : 'offline-indicator'}`} /> {online ? 'Conexión disponible' : 'Sin conexión'} <span>·</span> {online ? 'Supabase accesible' : 'Los cambios no se sincronizan'}</div></section></div>
+    <section className="panel operation-panel"><div className="panel-heading"><div><h3>Actividad de la red</h3><p>Estado de los módulos principales.</p></div><Activity size={18} className="heading-icon" /></div><div className="operation-list"><OperationItem icon={CalendarDays} title="Publicaciones semanales" detail="Gestión de ciclos y disponibilidad" tone="green" onClick={() => setActive('publicaciones')} /><OperationItem icon={Truck} title="Pedidos y recolecciones" detail="Seguimiento y coordinación" tone="orange" onClick={() => setActive('pedidos')} /><OperationItem icon={Banknote} title="Pagos y liquidaciones" detail="Cortes y pagos a productores" tone="purple" onClick={() => setActive('pagos')} /></div><div className="operation-footer"><span className={`online-indicator ${online ? '' : 'offline-indicator'}`} /> {online ? 'Conexión disponible' : 'Sin conexión'} <span>·</span> {online ? 'Supabase accesible' : 'El catálogo guarda cambios pendientes'}</div></section></div>
     <div className="bottom-note"><div className="note-symbol"><HeartHandshake size={18} /></div><span><strong>La comunidad primero.</strong> Cada operación fortalece la red alimentaria local.</span><span className="note-flower">✿</span></div>
   </>
 }
@@ -873,6 +893,9 @@ function WeeklyCyclesAdmin() {
   </>
 }
 
+type CatalogTable = 'productos' | 'categorias' | 'unidades' | 'municipios' | 'localidades'
+type CatalogRow = Record<string, unknown> & { id: string }
+
 function CatalogAdmin({ profileId }: { profileId: string }) {
   const [resourceKey, setResourceKey] = useState('productos')
   const resource = catalogResources.find((item) => item.key === resourceKey) ?? catalogResources[0]
@@ -884,6 +907,7 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   const [refreshKey, setRefreshKey] = useState(0)
   const [loadError, setLoadError] = useState('')
   const [message, setMessage] = useState('')
+  const [pendingCount, setPendingCount] = useState(0)
   const [editing, setEditing] = useState<Record<string, unknown> | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
 
@@ -892,27 +916,53 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
     let live = true
     setLoading(true)
     setLoadError('')
-    void supabase.from(resource.table).select('*', { count: 'exact' }).limit(500).then(({ data, error }) => {
+    void (async () => {
+      const cached = await getCatalogRows(profileId, resource.key as CatalogTable)
       if (!live) return
-      if (error) setLoadError(error.message)
-      else setRows((data ?? []) as Record<string, unknown>[])
+      setRows(cached)
       setLoading(false)
+      if (!navigator.onLine) return
+      const { data, error } = await supabase.from(resource.table).select('*', { count: 'exact' }).limit(500)
+      if (!live) return
+      if (error) {
+        if (!cached.length && !isNetworkError(error)) setLoadError(error.message)
+        return
+      }
+      const fresh = (data ?? []) as Record<string, unknown>[]
+      await saveCatalogRows(profileId, resource.key as CatalogTable, fresh as CatalogRow[])
+      if (live) setRows(await getCatalogRows(profileId, resource.key as CatalogTable))
+    })().catch((error: unknown) => {
+      if (live && !isNetworkError(error)) setLoadError(error instanceof Error ? error.message : 'No se pudo cargar el catálogo.')
     })
     return () => { live = false }
-  }, [resource.table, refreshKey])
+  }, [profileId, resource.key, resource.table, refreshKey])
 
   useEffect(() => {
     if (!supabase) return
-    void Promise.all([
-      supabase.from('categorias').select('id,nombre').order('nombre'),
-      supabase.from('municipios').select('id,nombre').order('nombre'),
-    ]).then(([categories, municipalities]) => {
-      setOptions({
-        categorias: (categories.data ?? []) as { id: string; nombre: string }[],
-        municipios: (municipalities.data ?? []) as { id: string; nombre: string }[],
-      })
+    const client = supabase
+    let live = true
+    const loadOptions = async (table: 'categorias' | 'municipios') => {
+      const cached = await getCatalogRows(profileId, table)
+      if (!navigator.onLine) return cached as { id: string; nombre: string }[]
+      const { data, error } = await client.from(table).select('*').order('nombre')
+      if (error) return cached as { id: string; nombre: string }[]
+      await saveCatalogRows(profileId, table, (data ?? []) as CatalogRow[])
+      return await getCatalogRows(profileId, table) as { id: string; nombre: string }[]
+    }
+    void Promise.all([loadOptions('categorias'), loadOptions('municipios')]).then(([categorias, municipios]) => {
+      if (live) setOptions({ categorias, municipios })
     })
-  }, [refreshKey])
+    return () => { live = false }
+  }, [profileId, refreshKey])
+
+  useEffect(() => {
+    let live = true
+    const update = () => { void getOfflinePendingCount(profileId).then((count) => { if (live) setPendingCount(count) }) }
+    update()
+    const unsubscribeQueue = onOfflineQueueChange(update)
+    const unsubscribeSync = onOfflineSyncComplete(() => { update(); setRefreshKey((value) => value + 1) })
+    return () => { live = false; unsubscribeQueue(); unsubscribeSync() }
+  }, [profileId])
 
   const filtered = rows.filter((row) => JSON.stringify(row).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
   const closeForm = () => { setEditing(null); setDraft({}); setLoadError('') }
@@ -936,13 +986,20 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
     }
     if (resource.key === 'productos' && !editing?.id) payload.creado_por = profileId
     if (resource.statusKey && !editing?.id) payload[resource.statusKey] = true
-    const result = editing?.id
-      ? await supabase.from(resource.table).update(payload).eq('id', String(editing.id))
-      : await supabase.from(resource.table).insert(payload)
-    if (result.error) setLoadError(result.error.message)
+    const table = resource.key as CatalogTable
+    const rowId = String(editing?.id ?? crypto.randomUUID())
+    const operation = editing?.id ? 'update' : 'insert'
+    const result = navigator.onLine
+      ? operation === 'update'
+        ? await supabase.from(resource.table).update(payload).eq('id', rowId)
+        : await supabase.from(resource.table).insert({ id: rowId, ...payload })
+      : { error: new Error('offline') }
+    if (result.error && !isNetworkError(result.error)) setLoadError(result.error.message)
     else {
-      setMessage(editing?.id ? 'Registro actualizado.' : 'Registro creado.')
+      if (result.error) await queueCatalogWrite({ userId: profileId, table, rowId, operation, payload })
+      setMessage(result.error ? 'Guardado en este dispositivo; pendiente de sincronizar.' : (editing?.id ? 'Registro actualizado.' : 'Registro creado.'))
       closeForm()
+      if (result.error) setRows(await getCatalogRows(profileId, table))
       setRefreshKey((value) => value + 1)
     }
     setSaving(false)
@@ -951,9 +1008,17 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   const toggleStatus = async (row: Record<string, unknown>) => {
     if (!supabase || !resource.statusKey) return
     const key = resource.statusKey
-    const { error } = await supabase.from(resource.table).update({ [key]: !row[key] }).eq('id', String(row.id))
-    if (error) setLoadError(error.message)
-    else { setMessage(row[key] ? 'Registro desactivado.' : 'Registro restaurado.'); setRefreshKey((value) => value + 1) }
+    const payload = { [key]: !row[key] }
+    const result = navigator.onLine
+      ? await supabase.from(resource.table).update(payload).eq('id', String(row.id))
+      : { error: new Error('offline') }
+    if (result.error && !isNetworkError(result.error)) setLoadError(result.error.message)
+    else {
+      if (result.error) await queueCatalogWrite({ userId: profileId, table: resource.key as CatalogTable, rowId: String(row.id), operation: 'update', payload })
+      setMessage(result.error ? 'Cambio guardado; pendiente de sincronizar.' : (row[key] ? 'Registro desactivado.' : 'Registro restaurado.'))
+      if (result.error) setRows(await getCatalogRows(profileId, resource.key as CatalogTable))
+      setRefreshKey((value) => value + 1)
+    }
   }
 
   const labelFor = (column: string, value: unknown) => {
@@ -965,12 +1030,13 @@ function CatalogAdmin({ profileId }: { profileId: string }) {
   return <>
     <div className="module-header"><div><div className="module-eyebrow"><span className="module-mark"><Apple size={14} /></span>PRODUCTOS Y UBICACIÓN</div><h1>Catálogo</h1><p>Administra productos, categorías, unidades y ubicaciones de la red.</p></div><div className="module-toolbar"><button className="secondary-button" onClick={() => setRefreshKey((value) => value + 1)}><Activity size={15} /> Actualizar</button><button className="primary-button" onClick={openCreate}><Plus size={15} /> Nuevo {resource.title.toLocaleLowerCase()}</button></div></div>
     <div className="management-tabs" role="tablist" aria-label="Secciones del catálogo">{catalogResources.map((item) => <button key={item.key} role="tab" aria-selected={resourceKey === item.key} className={resourceKey === item.key ? 'active' : ''} onClick={() => { setResourceKey(item.key); setSearch(''); closeForm() }}>{item.title}</button>)}</div>
+    {!navigator.onLine && <div className="offline-sync-banner"><span className="offline-indicator" /> Estás sin conexión. El catálogo guardado sigue disponible{pendingCount ? `; ${pendingCount} cambio${pendingCount === 1 ? '' : 's'} pendiente${pendingCount === 1 ? '' : 's'} de sincronizar` : ''}.</div>}
     {loadError && !editing && <div className="inline-notice"><CircleHelp size={16} />{loadError}</div>}
     {message && <div className="form-success">{message}</div>}
     <div className="panel data-preview"><div className="panel-heading"><div><h3>{resource.title}</h3><p>{loading ? 'Cargando…' : `${filtered.length} de ${rows.length} registros`}</p></div><label className="table-search"><span>Buscar</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Buscar ${resource.title.toLocaleLowerCase()}`} /></label></div>
-      {filtered.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{resource.columns.map((column) => <th key={column}>{columnLabel(column)}</th>)}<th>Acciones</th></tr></thead><tbody>{filtered.map((row) => <tr key={String(row.id)}>{resource.columns.map((column) => <td key={column}>{labelFor(column, row[column])}</td>)}<td><div className="row-actions"><button className="secondary-button compact-button" onClick={() => openEdit(row)}>Editar</button>{resource.statusKey && <button className={`status-toggle ${row[resource.statusKey] ? 'is-active' : ''}`} onClick={() => void toggleStatus(row)}>{row[resource.statusKey] ? 'Activo' : 'Restaurar'}</button>}</div></td></tr>)}</tbody></table></div> : <div className="empty-table"><div className="empty-illustration"><Package size={26} /></div><strong>{loading ? 'Cargando catálogo…' : search ? 'Sin coincidencias' : `No hay ${resource.title.toLocaleLowerCase()}`}</strong><span>{search ? 'Prueba otro texto.' : 'Agrega el primer registro para este catálogo.'}</span></div>}
+      {filtered.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{resource.columns.map((column) => <th key={column}>{columnLabel(column)}</th>)}<th>Acciones</th></tr></thead><tbody>{filtered.map((row) => <tr key={String(row.id)}>{resource.columns.map((column) => <td key={column}>{labelFor(column, row[column])}</td>)}<td><div className="row-actions">{row.__offlinePending === true && <span className="pending-sync-label" title={String(row.__offlineError ?? 'Se enviará al recuperar conexión.')}>{row.__offlineError ? 'Revisar sync' : 'Pendiente sync'}</span>}<button className="secondary-button compact-button" onClick={() => openEdit(row)}>Editar</button>{resource.statusKey && <button className={`status-toggle ${row[resource.statusKey] ? 'is-active' : ''}`} onClick={() => void toggleStatus(row)}>{row[resource.statusKey] ? 'Activo' : 'Restaurar'}</button>}</div></td></tr>)}</tbody></table></div> : <div className="empty-table"><div className="empty-illustration"><Package size={26} /></div><strong>{loading ? 'Cargando catálogo…' : search ? 'Sin coincidencias' : `No hay ${resource.title.toLocaleLowerCase()}`}</strong><span>{search ? 'Prueba otro texto.' : 'Agrega el primer registro para este catálogo.'}</span></div>}
     </div>
-    {editing !== null && <div className="form-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm() }}><form className="panel form-modal" role="dialog" aria-modal="true" aria-labelledby="catalog-form-title" onSubmit={(event) => void save(event)}><div className="panel-heading"><div><h3 id="catalog-form-title">{editing.id ? 'Editar' : 'Nuevo'} {resource.title.toLocaleLowerCase()}</h3><p>Los cambios se guardan en Supabase.</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={closeForm}><X size={17} /></button></div><div className="module-form">{resource.fields.map((field) => <label key={field.key} className={field.kind === 'textarea' ? 'form-wide' : ''}>{field.kind === 'checkbox' ? <span className="checkbox-field"><input type="checkbox" checked={Boolean(draft[field.key])} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.checked }))} />{field.label}</span> : <>{field.label}{field.kind === 'select' ? <select value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}><option value="">Selecciona…</option>{(options[field.source ?? ''] ?? []).map((option) => <option key={option.id} value={option.id}>{option.nombre}</option>)}</select> : field.kind === 'textarea' ? <textarea value={String(draft[field.key] ?? '')} rows={3} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} />}</>}</label>)}</div>{loadError && <div className="form-error">{loadError}</div>}<div className="form-actions"><button type="button" className="secondary-button" onClick={closeForm}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button></div></form></div>}
+    {editing !== null && <div className="form-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeForm() }}><form className="panel form-modal" role="dialog" aria-modal="true" aria-labelledby="catalog-form-title" onSubmit={(event) => void save(event)}><div className="panel-heading"><div><h3 id="catalog-form-title">{editing.id ? 'Editar' : 'Nuevo'} {resource.title.toLocaleLowerCase()}</h3><p>{navigator.onLine ? 'Los cambios se guardan en Supabase.' : 'Se guardarán en este dispositivo y se sincronizarán al volver la conexión.'}</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={closeForm}><X size={17} /></button></div><div className="module-form">{resource.fields.map((field) => <label key={field.key} className={field.kind === 'textarea' ? 'form-wide' : ''}>{field.kind === 'checkbox' ? <span className="checkbox-field"><input type="checkbox" checked={Boolean(draft[field.key])} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.checked }))} />{field.label}</span> : <>{field.label}{field.kind === 'select' ? <select value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}><option value="">Selecciona…</option>{(options[field.source ?? ''] ?? []).map((option) => <option key={option.id} value={option.id}>{option.nombre}</option>)}</select> : field.kind === 'textarea' ? <textarea value={String(draft[field.key] ?? '')} rows={3} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} /> : <input value={String(draft[field.key] ?? '')} required={field.required} onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))} />}</>}</label>)}</div>{loadError && <div className="form-error">{loadError}</div>}<div className="form-actions"><button type="button" className="secondary-button" onClick={closeForm}>Cancelar</button><button type="submit" className="primary-button" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button></div></form></div>}
   </>
 }
 

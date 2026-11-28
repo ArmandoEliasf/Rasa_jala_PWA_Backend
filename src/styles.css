@@ -82,6 +82,11 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .
 .offline-caption { color: var(--muted-2); font-weight: 400; margin-left: -5px; }
 .offline-pill.offline, .offline-pill.offline .offline-caption { color: #bf8050; }
 .offline-pill.offline .online-indicator, .offline-indicator { background: #d49a5e; box-shadow: 0 0 0 3px rgba(212,154,94,.13); }
+.offline-sync-banner { display: flex; align-items: center; gap: 9px; padding: 12px 15px; margin: 0 0 16px; border: 1px solid #ecd8bb; border-radius: 11px; color: #8d673c; background: #fff8ed; font-size: 12px; }
+.offline-sync-banner .offline-indicator { flex: 0 0 auto; }
+.pending-sync-label { align-self: center; white-space: nowrap; color: #9a7040; font-size: 10px; font-weight: 600; }
+:root[data-theme='dark'] .offline-sync-banner { color: #e4bb83; background: #32291d; border-color: #59462e; }
+:root[data-theme='dark'] .pending-sync-label { color: #e4bb83; }
 .online-indicator, .operation-status i, .live-label span, .today-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #58ac73; box-shadow: 0 0 0 3px rgba(88,172,115,.12); }
 .side-user { margin-top: 12px; padding: 11px 8px 2px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 9px; }
 .avatar { width: 31px; height: 31px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; flex: 0 0 auto; }

@@ -118,9 +118,13 @@ npm run dev
 - Auditoría automática de cambios en cuentas y operaciones, sin almacenar valores personales modificados.
 - Pagos de liquidación asociados al método, monto y referencia antes de cambiar su estado a pagada.
 - Tema claro y oscuro, recordado en el dispositivo.
-- Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas. La edición de perfil y los datos administrativos requieren conexión en esta primera entrega.
+- Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas para volver a abrir la app sin conexión.
+- El catálogo administrativo (productos, categorías, unidades, municipios y localidades) guarda datos localmente y encola altas, ediciones y cambios de estado sin conexión. Los UUID locales permiten referenciar categorías y municipios creados en el mismo dispositivo antes de sincronizar.
+- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances de estado para validarlos en Supabase al recuperar la conexión.
+- El chat administrativo conserva conversaciones y mensajes consultados previamente. Permite redactar mensajes e imágenes de hasta 10 MiB sin conexión; el envío se completa al reconectar.
+- El perfil se guarda localmente para abrir una sesión ya autenticada cuando la red falla. El primer inicio de sesión requiere conexión.
 
-La PWA sigue requiriendo conexión para las operaciones administrativas y el módulo vendedor; la cola offline de cambios y mensajes queda para una fase posterior.
+La administración de pedidos, ciclos semanales, usuarios, pagos, familias, recolecciones, mermas, liquidaciones, perfil y creación de conversaciones sigue requiriendo conexión. El acceso offline a chat se limita al módulo administrativo; los cambios pendientes se guardan en IndexedDB de ese navegador y se sincronizan automáticamente al reconectar; no se comparten entre dispositivos.
 
 ### Módulo vendedor
 
@@ -128,6 +132,11 @@ Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, eje
 
 El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. En la PWA el login carga el perfil asociado a Auth y dirige según su rol; el endpoint anterior también consultaba `/api/auth/me/` después de obtener los tokens para leer ese rol.
 
-## Modo sin conexión previsto
+## Probar el modo sin conexión
 
-El service worker actual permite volver a abrir el shell de la PWA y sus recursos cacheados. Aún no implementa una cola local de pedidos o mensajes. En fases posteriores, los pedidos y mensajes redactados sin conexión se guardarán localmente, mostrarán estado pendiente y se validarán/sincronizarán al volver la conexión; el stock no se reservará offline.
+1. Abre la PWA con internet e inicia sesión. Visita las categorías y demás pestañas de catálogo, abre los pedidos que quieras consultar y entra a las conversaciones e imágenes que necesites tener disponibles.
+2. En Netlify, instala la PWA desde el navegador. Para probar en desarrollo, inicia `npm run dev -- --port 5174 --strictPort` y usa localhost; el service worker de desarrollo está habilitado.
+3. Desconecta la red desde el sistema o las herramientas del navegador. El shell de la app, los datos guardados, la creación y edición de categorías y el avance de pedidos del vendedor siguen disponibles. Los mensajes y las imágenes se muestran como pendientes.
+4. Vuelve a conectar la red. La app envía los cambios pendientes a Supabase automáticamente. Los avances de pedido vuelven a validarse en el servidor y no reservan ni modifican stock mientras el dispositivo está desconectado.
+
+La sesión y los datos locales pertenecen al navegador/dispositivo donde se guardaron. Un inicio de sesión nuevo necesita internet, y los datos administrativos que no se hayan consultado previamente no están disponibles sin conexión.
