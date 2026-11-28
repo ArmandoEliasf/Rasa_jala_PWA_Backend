@@ -1,36 +1,31 @@
-# Usuarios de prueba · Rassa JALA PWA
+# Cuentas de prueba · Rassa JALA
 
-## Estado actual
+No hay contraseñas de prueba guardadas en el repositorio. Una persona con acceso administrador puede crear cuentas desde **Usuarios y roles** para probar cada perfil.
 
-El proyecto **no incluye cuentas de prueba creadas en Supabase Auth**. `supabase_rassa.sql` crea los cuatro roles (`administrador`, `vendedor`, `agricultor` y `comprador`), pero no crea usuarios ni contraseñas. Cuando se crea una cuenta en Supabase Auth, el trigger crea automáticamente su perfil con rol `comprador`.
+## Crear y probar una cuenta
 
-El archivo legado `sql/rassa_jala.sql` contiene usuarios de ejemplo para otra versión del sistema. Esos usuarios pertenecen a una tabla y un modelo de contraseñas distintos; **no funcionan para iniciar sesión en esta PWA y no se deben reutilizar**.
+1. Inicia sesión con una cuenta activa de administrador.
+2. En **Usuarios y roles**, captura el correo que se usará como identificador, el rol, nombre y apellido paterno. El correo debe tener formato válido y no estar registrado previamente en Supabase Auth; el sistema no envía correo ni verifica que la dirección pertenezca a la persona.
+3. Guarda la contraseña temporal que muestra la app y entrégala por un canal privado. No la copies a este archivo ni al repositorio.
+4. La persona inicia sesión con correo y contraseña temporal. En su primer acceso, la PWA exige definir una contraseña nueva; después vuelve a iniciar sesión con esa contraseña.
+5. Para volver a probar, administración puede generar una contraseña temporal nueva desde la fila de la cuenta.
 
-## Cuentas necesarias para probar
+## Cuentas sugeridas
 
-Las siguientes son cuentas sugeridas, no cuentas ya creadas. Sustituye los correos por direcciones de prueba controladas por el equipo y crea una contraseña distinta y segura para cada una desde Supabase Auth. No guardes contraseñas reales en este repositorio.
+Usa correos de prueba controlados por el equipo y crea una cuenta por rol que se vaya a evaluar:
 
-| Cuenta sugerida | Rol en Rassa | Módulos previstos | Estado |
-|---|---|---|---|
-| `admin-demo@<dominio-del-equipo>` | `administrador` | Resumen, usuarios y roles, catálogo, ciclos semanales, pedidos, familias y crédito, pagos/caja, recolecciones, mermas, liquidaciones, conversaciones y auditoría | Pendiente de crear |
-| `vendedor-demo@<dominio-del-equipo>` | `vendedor` | Pedidos asignados, pagos/cortes y recolecciones asignadas | Pendiente de crear; la PWA actual no permite acceso vendedor |
-| `agricultor-demo@<dominio-del-equipo>` | `agricultor` | Productos, publicaciones semanales y conversaciones | Pendiente de crear; la PWA actual no permite acceso agricultor |
-| `comprador-demo@<dominio-del-equipo>` | `comprador` | Catálogo, pedidos propios y conversaciones | Pendiente de crear; la PWA actual no permite acceso comprador |
+| Perfil | Módulos disponibles |
+|---|---|
+| Administrador | Gestión general y usuarios |
+| Vendedor | Pedidos asignados, pagos/caja, mermas, recolecciones y chat |
+| Agricultor | Pantalla de perfil en desarrollo |
+| Comprador | Pantalla de perfil en desarrollo |
 
-**Para probar ahora mismo el panel desplegado**, solo hace falta una cuenta activa con rol `administrador`. Aunque el menú contiene las áreas anteriores, algunas vistas siguen siendo iniciales y no tienen todavía formularios CRUD completos.
-
-## Crear las cuentas y asignar roles
-
-1. En Supabase, abre **Authentication → Users → Add user** y crea cada cuenta. Usa correos controlados por el equipo y define las contraseñas en el panel. Confirma los correos desde Supabase si se solicita.
-2. El trigger `auth_user_crear_perfil` creará cada perfil con rol `comprador`.
-3. Abre [`usuarios_prueba_supabase.sql`](usuarios_prueba_supabase.sql), reemplaza los cuatro correos de ejemplo por los correos exactos creados en Auth y ejecuta el archivo desde **SQL Editor**. El script valida que las cuentas, perfiles y roles existan antes de asignar los roles. Si falta alguna cuenta, cancela y muestra cuáles debes crear.
-4. Inicia sesión en la PWA con el correo y contraseña que definiste en Supabase.
-
-Las cuentas vendedor, agricultor y comprador son datos de preparación para fases posteriores. Actualmente `src/App.tsx` solo autoriza el rol `administrador`; las otras cuentas serán rechazadas al iniciar sesión hasta que se implementen sus perfiles y pantallas.
+La política actual requiere que las cuentas sean creadas desde la aplicación por un administrador. No ejecutes SQL para crear usuarios ni para asignar roles. La función segura de Supabase crea la cuenta y el perfil, y mantiene la clave de servicio fuera del navegador.
 
 ## Seguridad
 
-- Usa estas cuentas solo en un proyecto Supabase de pruebas.
-- No uses datos personales reales ni contraseñas repetidas.
-- No incluyas contraseñas, claves `service_role` ni secretos en el repositorio, la PWA o capturas de pantalla.
-- Cambia o elimina las cuentas de prueba antes de usar el entorno con información real.
+- Comparte contraseñas temporales por un canal privado y evita capturas que las muestren.
+- Las cuentas no reciben notificaciones ni recuperación por correo hasta configurar SMTP.
+- Administración debe verificar a quién entrega una cuenta, ya que el correo no se confirma durante el alta.
+- No guardes contraseñas, claves `service_role` ni secretos en archivos versionados.

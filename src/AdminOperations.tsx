@@ -54,6 +54,7 @@ export function UsersAdmin({ profileId }: { profileId: string }) {
   const [search, setSearch] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [temporaryPassword, setTemporaryPassword] = useState('')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -74,18 +75,18 @@ export function UsersAdmin({ profileId }: { profileId: string }) {
     return () => { live = false }
   }, [reload])
 
-  const invite = async (event: FormEvent) => {
+  const createAccount = async (event: FormEvent) => {
     event.preventDefault()
     if (!supabase) return
-    setSaving(true); setError(''); setMessage('')
-    let data: { error?: string; message?: string } | null = null
+    setSaving(true); setError(''); setMessage(''); setTemporaryPassword('')
+    let data: { error?: string; message?: string; temporary_password?: string } | null = null
     let invokeError: Error | null = null
     try {
-      const result = await invokeAdminUsers({ action: 'invite', email, nombres, apellido_paterno: apellidoPaterno, apellido_materno: apellidoMaterno, telefono, rol })
+      const result = await invokeAdminUsers({ action: 'create', email, nombres, apellido_paterno: apellidoPaterno, apellido_materno: apellidoMaterno, telefono, rol })
       data = result.data
       invokeError = result.error
     } catch (cause) {
-      invokeError = cause instanceof Error ? cause : new Error('No se pudo enviar la invitación')
+      invokeError = cause instanceof Error ? cause : new Error('No se pudo crear la cuenta')
     }
     let invokeMessage = invokeError?.message
     const response = (invokeError as (Error & { context?: unknown }) | null)?.context
@@ -97,12 +98,24 @@ export function UsersAdmin({ profileId }: { profileId: string }) {
         // Keep the SDK error text when the Edge Function response is not JSON.
       }
     }
-    if (invokeError || data?.error) setError(data?.error ?? invokeMessage ?? 'No se pudo enviar la invitación')
+    if (invokeError || data?.error) setError(data?.error ?? invokeMessage ?? 'No se pudo crear la cuenta')
     else {
-      setMessage(data?.message ?? 'Invitación enviada. La persona recibirá un enlace para crear su contraseña.')
+      setMessage(data?.message ?? 'Cuenta creada. Entrega la contraseña por un canal privado.')
+      setTemporaryPassword(data?.temporary_password ?? '')
       setEmail(''); setNombres(''); setApellidoPaterno(''); setApellidoMaterno(''); setTelefono('')
       refresh()
     }
+    setSaving(false)
+  }
+
+  const resetPassword = async (userId: string) => {
+    setSaving(true); setError(''); setMessage(''); setTemporaryPassword('')
+    try {
+      const { data, error: invokeError } = await invokeAdminUsers({ action: 'reset-password', user_id: userId })
+      if (invokeError || data?.error) throw new Error(data?.error ?? invokeError?.message ?? 'No se pudo restablecer la contraseña')
+      setTemporaryPassword(data?.temporary_password ?? '')
+      setMessage(data?.message ?? 'Contraseña temporal renovada. Compártela por un canal privado.')
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'No se pudo restablecer la contraseña') }
     setSaving(false)
   }
 
@@ -140,21 +153,22 @@ export function UsersAdmin({ profileId }: { profileId: string }) {
 
   const filtered = users.filter((user) => `${user.nombres} ${user.apellido_paterno} ${user.apellido_materno ?? ''} ${user.email} ${user.rol}`.toLowerCase().includes(search.trim().toLowerCase()))
   return <>
-    <ModuleHeader eyebrow="ACCESO AL SISTEMA" heading="Usuarios y roles" description="Invita personas por correo y administra roles y acceso." onRefresh={refresh} />
+    <ModuleHeader eyebrow="ACCESO AL SISTEMA" heading="Usuarios y roles" description="Crea cuentas, entrega contraseñas temporales y administra roles y acceso." onRefresh={refresh} />
     <Notice error={error} message={message} />
-    <div className="panel data-preview"><div className="panel-heading"><div><h3>Invitar usuario</h3><p>La persona recibirá un enlace para definir su contraseña; nunca se captura aquí.</p></div></div>
-      <form className="module-form" onSubmit={(event) => void invite(event)}>
+    {temporaryPassword && <div className="panel data-preview"><div className="panel-heading"><div><h3>Contraseña temporal</h3><p>Se muestra solo en esta sesión. Entrégala por un canal privado; se exigirá cambiarla en el primer acceso.</p></div><button type="button" className="secondary-button" onClick={() => void navigator.clipboard.writeText(temporaryPassword)}>Copiar contraseña</button></div><code className="temporary-password">{temporaryPassword}</code></div>}
+    <div className="panel data-preview"><div className="panel-heading"><div><h3>Crear cuenta</h3><p>No se envía correo. El usuario iniciará sesión con su email y la contraseña temporal.</p></div></div>
+      <form className="module-form" onSubmit={(event) => void createAccount(event)}>
         <label>Correo electrónico<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <label>Rol inicial<select value={rol} onChange={(event) => setRol(event.target.value)}>{roles.map((item) => <option key={item} value={item}>{roleLabels[item] ?? item}</option>)}</select></label>
         <label>Nombre(s)<input required value={nombres} onChange={(event) => setNombres(event.target.value)} /></label>
         <label>Apellido paterno<input required value={apellidoPaterno} onChange={(event) => setApellidoPaterno(event.target.value)} /></label>
         <label>Apellido materno<input value={apellidoMaterno} onChange={(event) => setApellidoMaterno(event.target.value)} /></label>
         <label>Teléfono<input type="tel" value={telefono} onChange={(event) => setTelefono(event.target.value)} /></label>
-        <button className="primary-button" disabled={saving}><Plus size={15} /> Enviar invitación</button>
+        <button className="primary-button" disabled={saving}><Plus size={15} /> Crear cuenta</button>
       </form>
     </div>
     <div className="panel data-preview"><div className="panel-heading"><div><h3>Cuentas</h3><p>{filtered.length} de {users.length} perfiles</p></div><label className="table-search"><span>Buscar</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nombre, correo o rol" /></label></div>
-      <div className="table-scroll"><table className="data-table"><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acceso</th><th>Acciones</th></tr></thead><tbody>{filtered.map((user) => <tr key={user.id}><td>{`${user.nombres} ${user.apellido_paterno} ${user.apellido_materno ?? ''}`}</td><td>{user.email || '—'}</td><td><select aria-label={`Rol de ${user.email}`} value={user.rol} disabled={saving || user.id === profileId} onChange={(event) => void update(user, { rol: event.target.value })}>{roles.map((item) => <option key={item} value={item}>{roleLabels[item] ?? item}</option>)}</select></td><td>{user.activo ? 'Activo' : 'Desactivado'}</td><td><button className={`status-toggle ${user.activo ? 'is-active' : ''}`} disabled={saving || user.id === profileId} onClick={() => void update(user, { activo: !user.activo })}>{user.activo ? 'Desactivar' : 'Activar'}</button></td></tr>)}</tbody></table>{!filtered.length && <Empty>{search ? 'No hay coincidencias' : 'No hay perfiles para mostrar'}</Empty>}</div>
+      <div className="table-scroll"><table className="data-table"><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acceso</th><th>Primer acceso</th><th>Acciones</th></tr></thead><tbody>{filtered.map((user) => <tr key={user.id}><td>{`${user.nombres} ${user.apellido_paterno} ${user.apellido_materno ?? ''}`}</td><td>{user.email || '—'}</td><td><select aria-label={`Rol de ${user.email}`} value={user.rol} disabled={saving || user.id === profileId} onChange={(event) => void update(user, { rol: event.target.value })}>{roles.map((item) => <option key={item} value={item}>{roleLabels[item] ?? item}</option>)}</select></td><td>{user.activo ? 'Activo' : 'Desactivado'}</td><td>{user.requiere_cambio_password ? 'Pendiente de cambio' : 'Contraseña establecida'}</td><td><div className="row-actions"><button className="secondary-button compact-button" disabled={saving || user.id === profileId} onClick={() => void resetPassword(user.id)}>Nueva contraseña temporal</button><button className={`status-toggle ${user.activo ? 'is-active' : ''}`} disabled={saving || user.id === profileId} onClick={() => void update(user, { activo: !user.activo })}>{user.activo ? 'Desactivar' : 'Activar'}</button></div></td></tr>)}</tbody></table>{!filtered.length && <Empty>{search ? 'No hay coincidencias' : 'No hay perfiles para mostrar'}</Empty>}</div>
     </div>
   </>
 }
