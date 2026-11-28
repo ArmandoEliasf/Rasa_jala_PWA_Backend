@@ -124,11 +124,20 @@ npm run dev
 - El chat administrativo conserva conversaciones y mensajes consultados previamente. Permite redactar mensajes e imágenes de hasta 10 MiB sin conexión; el envío se completa al reconectar.
 - El perfil se guarda localmente para abrir una sesión ya autenticada cuando la red falla. El primer inicio de sesión requiere conexión.
 
-La administración de pedidos, ciclos semanales, usuarios, pagos, familias, recolecciones, mermas, liquidaciones, perfil y creación de conversaciones sigue requiriendo conexión. El acceso offline a chat se limita al módulo administrativo; los cambios pendientes se guardan en IndexedDB de ese navegador y se sincronizan automáticamente al reconectar; no se comparten entre dispositivos.
+Las operaciones de pagos, caja, recolecciones y mermas requieren conexión para confirmar su resultado. El acceso offline a chat está disponible para admin y vendedor solo en conversaciones previamente cargadas y donde el usuario es participante; mensajes e imágenes pendientes se guardan en IndexedDB de ese navegador y se sincronizan al reconectar, no se comparten entre dispositivos.
 
 ### Módulo vendedor
 
-Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. La función `vendedor_avanzar_pedido` valida en la base de datos que el usuario tenga rol vendedor activo, que el pedido esté asignado a su cuenta y que el cambio siga la secuencia permitida. El módulo solo muestra pedidos asignados y permite avanzar su estado; no permite reasignar ni cancelar pedidos.
+Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. La migración añade las operaciones de vendedor y endurece políticas de acceso; no se han aplicado cambios al proyecto Supabase remoto desde este entorno.
+
+- **Pedidos:** consulta los pedidos asignados, productos, totales sin IVA e historial. El vendedor puede confirmar y preparar el pedido; el paso final a entregado ocurre al registrar su pago.
+- **Pagos y caja:** al marcarse listo para retirar, se registra el total exacto con método y referencia opcional, se genera un recibo y el pedido pasa a entregado en la misma transacción. También puede abrir y cerrar su corte; el teórico suma sus pagos en efectivo del día y se registra cualquier diferencia.
+- **Mermas:** el vendedor elige uno de sus pedidos activos y producto, especifica decisión/cantidad/motivo. La función vuelve a validar asignación y stock, descuenta existencia y deja auditoría.
+- **Recolecciones:** agenda a agricultores activos, evita duplicar agricultor/fecha y gestiona las transiciones pendiente → en ruta → recolectada, con cancelación antes de recolectar.
+- **Chat:** puede abrir conversaciones donde ya figura como integrante, enviar mensajes e imágenes y conservar envíos pendientes sin conexión. Un administrador debe agregar al vendedor a la conversación; el vendedor no puede crear chats ni unirse a conversaciones por su cuenta.
+- **Sin conexión:** conserva pedidos y datos consultados y permite encolar avances de pedido. Cobros, cortes, mermas y cambios de recolección requieren conexión para no fingir operaciones financieras o de inventario que el servidor aún no ha validado. Mensajes e imágenes sí se encolan.
+
+Prueba cada flujo con un usuario vendedor activo: que vea solo sus pedidos, cobre uno listo para retirar y compruebe recibo + estado entregado, abra/cierre caja y compare diferencia, registre una merma válida y otra superior al stock, programe una recolección evitando la fecha duplicada, y envíe texto e imagen en un chat creado por admin. Ejecuta primero el SQL de vendedor antes de probar las nuevas operaciones.
 
 El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. En la PWA el login carga el perfil asociado a Auth y dirige según su rol; el endpoint anterior también consultaba `/api/auth/me/` después de obtener los tokens para leer ese rol.
 
