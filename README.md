@@ -21,55 +21,30 @@ En una base que ya contiene datos, **no vuelvas a ejecutar** `supabase_rassa.sql
 1. `sql/admin_workflows_supabase.sql`
 2. `sql/admin_operations_supabase.sql`
 3. `sql/admin_security_accounting.sql`
+4. `sql/admin_managed_accounts_supabase.sql`
 
-La última migración protege en la base de datos al último administrador activo, registra cambios administrativos sin guardar valores personales en auditoría y crea `pagos_liquidacion`.
+Las migraciones de seguridad protegen al último administrador activo, registran cambios administrativos sin guardar valores personales en auditoría, crean `pagos_liquidacion` y exigen cambio de contraseña para cuentas temporales.
 
-### Invitaciones de usuarios
+### Cuentas creadas por administración
 
-La creación segura de usuarios vive en una Supabase Edge Function. Nunca se expone la clave de servicio en React.
+El registro público está deshabilitado. Administración crea usuarios desde **Usuarios y roles** con una contraseña temporal; no se envían correos. La PWA y el trigger de Auth rechazan altas públicas, y la tabla `perfiles` no puede elegir roles sin la Edge Function.
 
 1. El CLI ya está fijado como dependencia de desarrollo en `package.json`; ejecuta `npx supabase login` para autenticarte.
 2. Vincula el repositorio al proyecto con `npx supabase link --project-ref <project-ref>`.
-3. `APP_URL` en el proyecto vinculado está configurada con `https://rassajala.netlify.app` para enviar las invitaciones de producción al sitio publicado. Para cambiar temporalmente las invitaciones al entorno local:
-
-   ```powershell
-   npx supabase secrets set APP_URL=http://localhost:5174
-   ```
-
-4. La función `admin-users` está desplegada y activa en el proyecto vinculado. Para volver a desplegar cambios:
+3. Ejecuta `sql/admin_managed_accounts_supabase.sql` en Supabase SQL Editor.
+4. Despliega la función segura `admin-users`:
 
    ```powershell
    npx supabase functions deploy admin-users --use-api
    ```
 
-5. En el proyecto vinculado ya están permitidos `http://localhost:5174/` y `https://rassajala.netlify.app/` como redirects de autenticación. Revisa en Supabase **Authentication → URL Configuration** que **Site URL** use `https://rassajala.netlify.app` para los enlaces de autenticación que no especifican destino.
-6. Configura SMTP en **Authentication → SMTP Settings** para la entrega confiable de invitaciones. Esta configuración necesita credenciales de un proveedor de correo y se realiza en el panel de Supabase. La función autentica al administrador que llama, y solo utiliza la clave de servicio dentro del entorno Edge Function.
+5. En **Authentication → Sign In / Providers → Email**, desactiva **Allow new users to sign up**. Aunque el trigger también bloquea el registro público, configura ambos controles.
+6. Inicia sesión como administrador, abre **Usuarios y roles**, captura correo, rol y nombre. La clave temporal aparecerá una sola vez; compártela con la persona por un canal privado.
+7. En el primer inicio, el usuario debe cambiar esa clave antes de entrar al módulo. Administración puede generar otra contraseña temporal desde la tabla de cuentas.
 
-### Probar una invitación real
+Para preparar cuentas de prueba, sigue [`README_USUARIOS_DE_PRUEBA.md`](README_USUARIOS_DE_PRUEBA.md). Crea cuentas y roles desde el panel de administración, no con SQL.
 
-Haz esta prueba con una dirección de correo a la que tengas acceso y que todavía no exista como usuario en Supabase Auth.
-
-1. Comprueba que SMTP esté habilitado en Supabase y que el remitente/dominio estén verificados con tu proveedor. Para una prueba local, asegúrate de que `APP_URL` sea `http://localhost:5174`; para la PWA publicada, usa `https://rassajala.netlify.app`.
-2. Abre la aplicación en el entorno correspondiente e inicia sesión con una cuenta cuyo perfil tenga rol **administrador** y esté activo.
-3. En el menú, abre **Usuarios y roles**. Completa **Correo electrónico**, **Rol inicial**, **Nombre(s)** y **Apellido paterno**; el apellido materno y el teléfono son opcionales. Pulsa **Enviar invitación**.
-4. Verifica el mensaje de confirmación en la aplicación y revisa la bandeja de entrada del correo invitado, incluida la carpeta de spam. El correo debe llegar desde el remitente configurado.
-5. Abre el enlace de invitación. La aplicación mostrará el formulario para establecer una contraseña. Guárdala y después inicia sesión desde la pantalla principal con ese correo y contraseña.
-6. Comprueba que la cuenta aparezca en **Usuarios y roles** con el rol elegido y acceso activo. La aplicación dirige cada cuenta activa a su espacio según el rol; comprador y agricultor muestran una pantalla de bienvenida mientras se construyen esos módulos.
-
-**Si no llega o falla el enlace:** confirma que la dirección no estuviera registrada previamente; revisa el estado del envío en los logs de Auth/proveedor SMTP; verifica que el `APP_URL` corresponda al sitio que abriste y que esa URL esté permitida en **Authentication → URL Configuration → Redirect URLs**. Para errores de acceso de la función, confirma que `admin-users` esté activa y desplegada. No compartas ni incluyas en capturas la contraseña SMTP, la API key del proveedor ni claves de Supabase.
-
-Para preparar cuentas de prueba, sigue [`README_USUARIOS_DE_PRUEBA.md`](README_USUARIOS_DE_PRUEBA.md) y ejecuta [`usuarios_prueba_supabase.sql`](usuarios_prueba_supabase.sql) después de crear primero las cuentas en Supabase Auth.
-
-### Registro público
-
-La pantalla **Crear una cuenta** permite registrarse como comprador o vendedor. No permite crear administradores ni agricultores. Las cuentas de vendedor quedan limitadas a los pedidos que el administrador les asigne.
-
-1. Ejecuta [`sql/public_registration_supabase.sql`](sql/public_registration_supabase.sql) en Supabase SQL Editor.
-2. En **Authentication → Settings**, permite nuevos registros y conserva **Confirm email** habilitado para uso real.
-3. En **Authentication → URL Configuration**, agrega la URL de desarrollo (`http://localhost:5174/**`) y la URL Netlify del sitio a **Redirect URLs**.
-4. Abre **Crear una cuenta**, completa los datos y confirma el correo si Auth lo solicita. Tras confirmar, inicia sesión con la cuenta.
-
-El formulario no necesita un dominio propio. Para que personas fuera del equipo puedan confirmar su correo, sí necesitas configurar un SMTP que pueda enviarles mensajes: el remitente predeterminado de Supabase solo entrega a direcciones del equipo de la organización y tiene un límite de 2 correos por hora. Para probarlo sin dominio puedes desactivar temporalmente **Confirm email**, pero no lo dejes así en un sitio público porque Auth aceptará correos sin verificar. Supabase también documenta una configuración de SMTP de Google con contraseña de aplicación; consulta los requisitos de seguridad de Google antes de elegirla.
+`sql/public_registration_supabase.sql` se conserva como archivo legado sin operaciones; no lo uses para habilitar altas públicas. La recuperación de contraseña por correo requiere SMTP, así que por ahora la persona debe pedir a administración una nueva contraseña temporal.
 
 ## Configuración local
 
@@ -105,15 +80,14 @@ npm run dev
 ## Alcance actual
 
 - Inicio de sesión con correo y contraseña mediante Supabase Auth.
-- Recuperación de contraseña por correo.
 - Permite iniciar sesión a todos los perfiles activos y muestra un espacio distinto por rol: panel admin, pedidos de vendedor y pantallas de bienvenida para comprador/agricultor mientras se completan esos módulos.
-- Registro público con Supabase Auth para comprador y vendedor; los roles administrador y agricultor permanecen protegidos.
+- Solo administración crea usuarios desde una Supabase Edge Function protegida; la clave temporal se cambia obligatoriamente en el primer acceso.
 - Los perfiles vendedor activos entran a un espacio separado con sus pedidos asignados, detalle, historial y avance seguro de estados.
 - La sesión de autenticación se guarda en `sessionStorage` y el panel cierra la sesión después de 30 minutos sin actividad. La opción del navegador para restaurar pestañas puede restaurar también su sesión; la expiración por inactividad se aplica al volver a abrirla.
 - Edición del perfil personal (nombre, apellidos, teléfono y domicilio); el correo se muestra desde Auth y se cambia desde un flujo separado de Auth.
 - Resumen con conteos de perfiles, productos, pedidos y conversaciones.
 - Panel adaptable con navegación para usuarios, catálogo, ciclos, pedidos, familias/crédito, pagos/caja, recolecciones, mermas, liquidaciones, conversaciones y auditoría.
-- Invitaciones por correo desde el panel, con creación de usuario protegida en Edge Function y enlace para establecer contraseña.
+- Restablecimiento administrativo de contraseña con una nueva clave temporal, sin depender de SMTP.
 - Cambios de rol/estado con protección atómica del último administrador activo; desactivar una cuenta también suspende su acceso de Supabase Auth.
 - Auditoría automática de cambios en cuentas y operaciones, sin almacenar valores personales modificados.
 - Pagos de liquidación asociados al método, monto y referencia antes de cambiar su estado a pagada.
