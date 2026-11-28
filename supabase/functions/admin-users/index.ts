@@ -113,14 +113,20 @@ Deno.serve(async (request) => {
   const { data: roleRow, error: roleError } = await admin.from('roles').select('id').eq('nombre', role).single()
   if (roleError || !roleRow) return reply({ error: 'No se encontró el rol seleccionado' }, 400)
   const temporaryPassword = `Rassa-${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}a!`
+  const creationToken = crypto.randomUUID()
+  const { error: authorizationError } = await admin.from('altas_admin_pendientes').upsert({ email, token: creationToken, creado_en: new Date().toISOString() }, { onConflict: 'email' })
+  if (authorizationError) return reply({ error: `No se pudo autorizar el alta: ${authorizationError.message}` }, 500)
   const { data: created, error: createError } = await admin.auth.admin.createUser({
     email,
     password: temporaryPassword,
     email_confirm: true,
-    user_metadata: { nombres, apellido_paterno: apellidoPaterno, apellido_materno: apellidoMaterno || null },
+    user_metadata: { nombres, apellido_paterno: apellidoPaterno, apellido_materno: apellidoMaterno || null, rassa_admin_creation_token: creationToken },
     app_metadata: { rassa_created_by_admin: true, must_change_password: true },
   })
-  if (createError || !created.user) return reply({ error: createError?.message ?? 'No se pudo crear la cuenta' }, 400)
+  if (createError || !created.user) {
+    await admin.from('altas_admin_pendientes').delete().eq('email', email).eq('token', creationToken)
+    return reply({ error: createError?.message ?? 'No se pudo crear la cuenta' }, 400)
+  }
 
   const { error: profileError } = await admin.from('perfiles').update({
     rol_id: roleRow.id,
