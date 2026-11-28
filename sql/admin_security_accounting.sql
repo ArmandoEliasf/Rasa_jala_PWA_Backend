@@ -97,7 +97,7 @@ begin
   elsif tg_op = 'DELETE' then
     select coalesce(array_agg(fields.field_name order by fields.field_name), array[]::text[]) into campos from jsonb_object_keys(anterior) as fields(field_name);
   else
-    select coalesce(array_agg(keys.key order by keys.key), array[]::text[]) into campos
+    select coalesce(array_agg(fields.field_name order by fields.field_name), array[]::text[]) into campos
     from (select jsonb_object_keys(nuevo) as field_name union select jsonb_object_keys(anterior) as field_name) fields
     where nuevo->fields.field_name is distinct from anterior->fields.field_name;
   end if;
