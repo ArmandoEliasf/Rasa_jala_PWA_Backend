@@ -1,2 +1,5 @@
 [functions.admin-users]
 verify_jwt = true
+
+[functions.postalia-cp]
+verify_jwt = true
