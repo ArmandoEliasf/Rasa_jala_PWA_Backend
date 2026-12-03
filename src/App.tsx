@@ -13,6 +13,8 @@ import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { cacheProfile, getCachedProfile, getCatalogRows, getOfflinePendingCount, isNetworkError, onOfflineQueueChange, onOfflineSyncComplete, queueCatalogWrite, saveCatalogRows, syncCatalogWrites } from './lib/offline'
 import { AuditAdmin, ChatAdmin, PaymentsAdmin, PickupsAdmin, SettlementsAdmin, UsersAdmin, WasteAdmin } from './AdminOperations'
 import { SellerPortal } from './SellerPortal'
+import { BuyerPortal } from './BuyerPortal'
+import { FarmerPortal } from './FarmerPortal'
 import type { AdminSection, Profile, RoleName } from './types'
 
 const navGroups: { label: string; items: { id: AdminSection; label: string; icon: LucideIcon }[] }[] = [
@@ -254,7 +256,8 @@ function App() {
   if (!profile) return <LoginScreen onSignIn={signIn} error={authError} dark={dark} toggleTheme={toggle} />
   if (mustChangePassword) return <FirstPasswordScreen onUpdate={completeFirstPasswordChange} onSignOut={signOut} error={authError} />
   if (profile.roles?.nombre === 'vendedor') return <SellerPortal profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
-  if (profile.roles?.nombre === 'comprador' || profile.roles?.nombre === 'agricultor') return <RoleLanding profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
+  if (profile.roles?.nombre === 'comprador') return <BuyerPortal profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
+  if (profile.roles?.nombre === 'agricultor') return <FarmerPortal profile={profile} dark={dark} toggleTheme={toggle} onSignOut={signOut} />
 
   return <div className="app-shell">
     {mobileNav && <button className="mobile-scrim" aria-label="Cerrar menú" onClick={() => setMobileNav(false)} />}
@@ -323,19 +326,7 @@ function FirstPasswordScreen({ onUpdate, onSignOut, error }: { onUpdate: (passwo
   return <div className="recovery-shell"><form className="panel recovery-card" onSubmit={submit}><div className="login-icon"><ShieldCheck size={22} /></div><span className="eyebrow">PRIMER ACCESO</span><h1>Crea tu contraseña</h1><p>Por seguridad, cambia la contraseña temporal antes de continuar a tu espacio.</p><label>Nueva contraseña<input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} /></label><label>Confirmar contraseña<input type="password" autoComplete="new-password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} required minLength={8} /></label>{(localError || error) && <div className="form-error">{localError || error}</div>}<button className="primary-button" type="submit" disabled={saving}>{saving ? 'Actualizando...' : 'Guardar contraseña'}</button><button className="text-link" type="button" onClick={() => void onSignOut()}>Cerrar sesión</button></form></div>
 }
 
-function RoleLanding({ profile, dark, toggleTheme, onSignOut }: { profile: Profile; dark: boolean; toggleTheme: () => void; onSignOut: () => Promise<void> }) {
-  const role = profile.roles?.nombre ?? 'comprador'
-  const isBuyer = role === 'comprador'
-  const title = isBuyer ? 'Tu comunidad de compras' : 'Tu espacio agrícola'
-  const description = isBuyer
-    ? 'Aquí podrás explorar productos locales, armar pedidos y consultar tus compras.'
-    : 'Aquí podrás publicar tus productos, revisar existencias y coordinar recolecciones.'
-  const Icon = isBuyer ? ShoppingBasket : Leaf
-  return <div className="app-shell role-app-shell">
-    <aside className="sidebar"><div className="sidebar-top"><Brand /></div><div className="workspace-switch"><div className="workspace-icon"><Icon size={16} /></div><div><strong>Rassa JALA</strong><span>Mi espacio</span></div></div><nav className="primary-nav"><div className="nav-group"><span className="nav-label">MI CUENTA</span><div className="nav-item selected"><UserRound size={17} /><span>Inicio</span></div></div></nav><div className="sidebar-bottom"><div className="side-user"><div className="avatar avatar-green">{initials(profile)}</div><div className="side-user-text"><strong>{fullName(profile)}</strong><span>{roleLabels[role]}</span></div><button className="icon-button side-logout" title="Cerrar sesión" onClick={() => void onSignOut()}><LogOut size={16} /></button></div></div></aside>
-    <main className="main-area"><header className="topbar"><div className="breadcrumbs"><span>Rassa JALA</span><ArrowRight size={13} /><strong>Mi espacio</strong></div><div className="topbar-actions"><button className="icon-button theme-button" title={dark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'} onClick={toggleTheme}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button><button className="secondary-button" onClick={() => void onSignOut()}><LogOut size={15} /> Cerrar sesión</button></div></header><section className="page-content role-home-content"><div className="module-eyebrow"><span className="module-mark"><Icon size={14} /></span>ESPACIO DE {isBuyer ? 'COMPRAS' : 'AGRICULTURA'}</div><h1 className="role-home-title">Hola, {profile.nombres}</h1><p className="role-home-subtitle">Iniciaste sesión como {roleLabels[role].toLocaleLowerCase()}.</p><div className="panel role-placeholder"><div className="role-placeholder-icon"><Icon size={25} /></div><span className="eyebrow">RASSA JALA</span><h2>{title}</h2><p>{description}</p><div className="role-placeholder-note"><CircleHelp size={16} /><span>Este módulo se habilitará en una siguiente etapa. Tu cuenta ya está lista y puedes volver más tarde.</span></div></div></section><footer className="page-footer"><span>© 2026 Rassa JALA</span><span><ShieldCheck size={13} /> Tu sesión está protegida</span><span>{roleLabels[role]}</span></footer></main>
-  </div>
-}
+
 
 function Dashboard({ profile, setActive, online }: { profile: Profile; setActive: (id: AdminSection) => void; online: boolean }) {
   const [metrics, setMetrics] = useState<Record<string, number | null>>({ users: null, products: null, orders: null, chats: null })
