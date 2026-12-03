@@ -94,15 +94,34 @@ npm run dev
 - Tema claro y oscuro, recordado en el dispositivo.
 - Manifiesto y service worker PWA; cachea los recursos de la interfaz y las imágenes públicas para volver a abrir la app sin conexión.
 - El catálogo administrativo (productos, categorías, unidades, municipios y localidades) guarda datos localmente y encola altas, ediciones y cambios de estado sin conexión. Los UUID locales permiten referenciar categorías y municipios creados en el mismo dispositivo antes de sincronizar.
-- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances de estado para validarlos en Supabase al recuperar la conexión.
+- El módulo vendedor conserva pedidos, totales, productos e historial consultados previamente; permite encolar avances y cancelaciones para validarlos en Supabase al recuperar la conexión.
 - El chat administrativo conserva conversaciones y mensajes consultados previamente. Permite redactar mensajes e imágenes de hasta 10 MiB sin conexión; el envío se completa al reconectar.
 - El perfil se guarda localmente para abrir una sesión ya autenticada cuando la red falla. El primer inicio de sesión requiere conexión.
 
-La administración de pedidos, ciclos semanales, usuarios, pagos, familias, recolecciones, mermas, liquidaciones, perfil y creación de conversaciones sigue requiriendo conexión. El acceso offline a chat se limita al módulo administrativo; los cambios pendientes se guardan en IndexedDB de ese navegador y se sincronizan automáticamente al reconectar; no se comparten entre dispositivos.
+Las operaciones de pagos, caja, recolecciones y mermas requieren conexión para confirmar su resultado. El acceso offline a chat está disponible para admin y vendedor solo en conversaciones previamente cargadas y donde el usuario es participante; mensajes e imágenes pendientes se guardan en IndexedDB de ese navegador y se sincronizan al reconectar, no se comparten entre dispositivos.
 
 ### Módulo vendedor
 
-Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor. La función `vendedor_avanzar_pedido` valida en la base de datos que el usuario tenga rol vendedor activo, que el pedido esté asignado a su cuenta y que el cambio siga la secuencia permitida. El módulo solo muestra pedidos asignados y permite avanzar su estado; no permite reasignar ni cancelar pedidos.
+Después de actualizar el esquema base y `sql/admin_workflows_supabase.sql`, ejecuta [`sql/seller_workflows_supabase.sql`](sql/seller_workflows_supabase.sql) en Supabase SQL Editor; ya incluye los cambios de ubicación Postalia y chat en tiempo real. Si ya habías ejecutado una versión anterior de ese archivo, ejecuta solamente [`sql/seller_postalia_chat_realtime_supabase.sql`](sql/seller_postalia_chat_realtime_supabase.sql) para sustituir los RPC de recolección y agregar las columnas. Si tu base también tenía versiones antiguas de otros flujos del vendedor, aplica además [`sql/seller_cancel_order_supabase.sql`](sql/seller_cancel_order_supabase.sql), [`sql/seller_cash_cut_daily_supabase.sql`](sql/seller_cash_cut_daily_supabase.sql) y [`sql/seller_pickup_edit_supabase.sql`](sql/seller_pickup_edit_supabase.sql).
+
+- **Pedidos:** consulta los pedidos asignados, productos, totales sin IVA e historial. Puede confirmar, preparar o cancelar pedidos no entregados. El paso a entregado requiere registrar el pago; la RPC también impide saltarse ese control.
+- **Pagos y caja:** al marcarse listo para retirar, se registra el total exacto con método y referencia opcional, se genera un recibo y el pedido pasa a entregado en la misma transacción. También puede abrir y cerrar un corte diario; el teórico suma sus pagos en efectivo del día y se muestra la diferencia.
+- **Mermas:** el vendedor elige uno de sus pedidos activos y producto, especifica decisión/cantidad/motivo. La función vuelve a validar asignación y stock, descuenta existencia y deja auditoría.
+- **Recolecciones:** agenda y edita recolecciones pendientes de agricultores activos, consulta colonias por código postal con Postalia, guarda la ubicación como parte de la cita, evita duplicar agricultor/fecha y gestiona las transiciones pendiente → en ruta → recolectada, con cancelación antes de recolectar.
+- **Chat:** puede abrir conversaciones donde ya figura como integrante, recibir mensajes e imágenes en tiempo real, enviar mensajes e imágenes y conservar envíos pendientes sin conexión. Un administrador debe agregar al vendedor a la conversación; el vendedor no puede crear chats ni unirse a conversaciones por su cuenta.
+- **Sin conexión:** conserva pedidos y datos consultados y permite encolar avances y cancelaciones. Cobros, cortes, mermas y cambios de recolección requieren conexión para no fingir operaciones financieras o de inventario que el servidor aún no ha validado. Mensajes e imágenes sí se encolan.
+
+Prueba cada flujo con un usuario vendedor activo: que vea solo sus pedidos, avance uno, cancele otro sin pago y compruebe la devolución del stock, cobre uno listo para retirar y compruebe recibo + estado entregado, abra/cierre el corte diario y compare diferencia, registre una merma válida y otra superior al stock, programe una recolección evitando la fecha duplicada, y envíe texto e imagen en un chat creado por admin. Ejecuta primero el SQL de vendedor y las correcciones indicadas antes de probar las operaciones.
+
+#### Configurar Postalia y Realtime
+
+1. Rota el token de Postalia si se compartió en un chat o canal no privado. Guarda el nuevo token como secreto de Edge Functions, con nombre `POSTALIA_API_TOKEN`; nunca lo pongas en `VITE_*` ni en el código del navegador.
+2. Si la PWA local apunta a tu proyecto remoto, abre **Edge Functions → Secrets** en ese proyecto y agrega `POSTALIA_API_TOKEN`. Solo si ejecutas también Supabase local, crea `supabase/functions/.env` (excluido de Git) con `POSTALIA_API_TOKEN=<token-nuevo>`.
+3. Despliega la función desde la raíz del proyecto: `npx supabase functions deploy postalia-cp --use-api`. Si guardaste el secreto en `supabase/functions/.env`, también puedes subirlo con `npx supabase secrets set --env-file supabase/functions/.env`.
+4. Aplica `sql/seller_postalia_chat_realtime_supabase.sql` en SQL Editor. Activa `mensajes` y `adjuntos_mensaje` en la publicación `supabase_realtime` si el SQL no tiene permisos para hacerlo.
+5. Ejecuta `npm run dev`; en **Recolecciones**, ingresa un código postal de cinco dígitos, pulsa **Buscar localidad**, elige la colonia y captura domicilio/referencias. En **Chat**, abre la misma conversación en dos sesiones y comprueba que un mensaje o una imagen aparezcan sin pulsar Actualizar.
+
+La función `postalia-cp` valida la sesión y el rol de vendedor/administrador, limita el formato a CP de cinco dígitos y solo envía la consulta al host fijo de Postalia. La publicación Realtime no sustituye RLS: la app sigue dependiendo de las políticas de lectura existentes para conversaciones y adjuntos.
 
 El backend anterior documenta un endpoint público `POST /api/auth/register/` para comprador y vendedor. Agricultor se creaba mediante un endpoint protegido por rol administrador, y admin no era una opción del registro público. En la PWA el login carga el perfil asociado a Auth y dirige según su rol; el endpoint anterior también consultaba `/api/auth/me/` después de obtener los tokens para leer ese rol.
 
